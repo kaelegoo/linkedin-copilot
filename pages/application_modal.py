@@ -94,6 +94,10 @@ class ApplicationModal(BasePage):
     o fluxo de 4 etapas: Contato -> Currículo -> Perguntas -> Revisão -> Envio.
     """
     
+    # Reporting is optional; the modal also works without a report store.
+    report_store = None
+    job_report_id = None
+
     ALLOWED_TRANSITIONS = {
         "contact": {"resume", "optional", "questions", "work_experience", "review"},
         "resume_or_optional": {"resume", "optional", "questions", "work_experience", "review"},
@@ -129,7 +133,7 @@ class ApplicationModal(BasePage):
     VALIDATION_ERROR = (By.CSS_SELECTOR, ".artdeco-inline-feedback--error")
     UPLOAD_INPUT = (By.CSS_SELECTOR, 'input[type="file"]')
 
-    def __init__(self, driver: WebDriver, status_queue: Queue, answer_queue: Queue, pause_event: threading.Event, stop_event: threading.Event, answers_dict: dict):
+    def __init__(self, driver: WebDriver, status_queue: Queue, answer_queue: Queue, pause_event: threading.Event, stop_event: threading.Event, answers_dict: dict, report_store=None, job_report_id: str | None = None):
         super().__init__(driver)
         self.status_queue = status_queue
         self.answer_queue = answer_queue
@@ -137,6 +141,15 @@ class ApplicationModal(BasePage):
         self.stop_event = stop_event
         self.answers = self._load_answers()
         self.ai_service = AIService()
+        self.report_store = report_store
+        self.job_report_id = job_report_id
+
+    def _report_qa(self, question: str, options: list, field_type: str, answer: str = "", source: str = "", applied: bool = False, outcome: str = ""):
+        if self.report_store:
+            self.report_store.add_question_answer(self.job_report_id, {
+                "pergunta": question, "opcoes_disponiveis": options, "tipo_campo": field_type,
+                "resposta_escolhida": answer, "origem": source, "aplicada": applied, "resultado": outcome,
+            })
 
     def _load_answers(self) -> dict:
         """Carrega o arquivo de respostas conhecidas."""
@@ -260,15 +273,18 @@ class ApplicationModal(BasePage):
     def _ask_ai(self, question: str, options: list, field_type: str = "text") -> str:
         if not config.AI_ENABLED:
             self.status_queue.put("IA nao consultada: AI_ENABLED esta desligada na configuracao.")
+            self._record_ai_attempt(question, options, field_type, False, "AI_ENABLED desligada")
             return ""
         profile_context = self._ai_profile_context()
         if not profile_context:
             self.status_queue.put("IA nao consultada: falta contexto de perfil ou respostas confirmadas.")
+            self._record_ai_attempt(question, options, field_type, False, "contexto profissional ausente")
             return ""
         try:
             answer = str(self.ai_service.answer_question(
                 question, options, profile_context=profile_context, field_type=field_type
             ) or "").strip()
+            self._record_ai_attempt(question, options, field_type, True, "consulta realizada", getattr(self.ai_service, "last_answer_debug", {}))
             if answer.upper() == "UNSURE":
                 profile_answer = self._explicit_english_level_answer(question, profile_context, options)
                 if profile_answer:
@@ -286,9 +302,29 @@ class ApplicationModal(BasePage):
             else:
                 self.status_queue.put("AVISO: IA indisponivel ou resposta vazia.")
             return answer
-        except Exception:
+        except Exception as error:
             self.status_queue.put("AVISO: IA indisponivel; sera necessaria resposta manual.")
+            self._record_ai_attempt(
+                question, options, field_type, True, "excecao na consulta",
+                {"erro": sanitize_text(error), "consultada": True},
+            )
             return ""
+
+    def _record_ai_attempt(self, question, options, field_type, consulted, reason, details=None):
+        if self.report_store:
+            details = details or {}
+            try:
+                prepared_prompt, prepared_tokens = self.ai_service._question_prompt(question, options, field_type)
+            except Exception:
+                prepared_prompt, prepared_tokens = "", None
+            self.report_store.add_ai_interaction(self.job_report_id, {
+                "tipo": "resposta_pergunta", "pergunta": question, "opcoes": options,
+                "tipo_campo": field_type, "consultada": consulted,
+                "prompt_enviado": False, "motivo": reason,
+                "prompt_preparado": prepared_prompt,
+                "max_tokens_preparados": prepared_tokens,
+                **details,
+            })
 
     def _explicit_english_level_answer(self, question: str, profile_context: str, options: list) -> str:
         """Use an explicit English proficiency fact if the model abstains."""
@@ -877,6 +913,11 @@ class ApplicationModal(BasePage):
 
             if pending_group is None:
                 self.status_queue.put("Perguntas visíveis concluídas; validando campos obrigatórios.")
+                if self.report_store:
+                    self.report_store.add_event(self.job_report_id, "perguntas_da_etapa_concluidas", {
+                        "etapa_com_perguntas": len(groups) > 0, "grupos_visiveis": len(groups),
+                        "motivo": "nenhuma pergunta pendente" if not groups else "todos os grupos ja respondidos",
+                    })
                 self._require_valid_form()
                 return True
 
@@ -887,8 +928,10 @@ class ApplicationModal(BasePage):
             answer = cached_answer if self._is_valid_cached_answer(question_text, cached_answer, options) else ""
             truth_answer = self._truth_declaration_answer(question_text, options)
             truth_declaration = truth_answer is not None
+            answer_source = "resposta_salva" if answer else ""
             if truth_declaration and options:
                 answer = truth_answer
+                answer_source = "regra_de_veracidade" if answer else ""
                 if answer:
                     self.status_queue.put("Declaração de veracidade identificada; selecionando a opção afirmativa.")
                 else:
@@ -904,11 +947,14 @@ class ApplicationModal(BasePage):
                 elif not options:
                     answer = self._validate_ai_free_text(ai_answer, field_type)
                 answered_by_ai = bool(answer)
+                if answered_by_ai:
+                    answer_source = "ia"
 
             if not answer:
                 self.status_queue.put(f"USER_INPUT_REQUIRED|{question_text}")
                 user_answer = self._get_user_answer()
                 if user_answer is None or user_answer.strip().lower() == "pular":
+                    self._report_qa(question_text, options, field_type, source="manual", applied=False, outcome="usuario_cancelou")
                     raise InterruptedError("Candidatura cancelada pelo usuário.")
                 answer = self._match_option(user_answer, options) if options else ""
                 if options and not answer:
@@ -916,18 +962,31 @@ class ApplicationModal(BasePage):
                     self.status_queue.put(f"USER_INPUT_REQUIRED|{question_text}")
                     user_answer = self._get_user_answer()
                     if user_answer is None or user_answer.strip().lower() == "pular":
+                        self._report_qa(question_text, options, field_type, source="manual", applied=False, outcome="usuario_cancelou")
                         raise InterruptedError("Candidatura cancelada pelo usuário.")
                     answer = self._match_option(user_answer, options)
                 if not options:
                     # Texto livre pode conter dados pessoais e depende do contexto da vaga;
                     # nunca o reaproveitamos automaticamente em outra candidatura.
                     answer = user_answer.strip()
+                    answer_source = "manual"
                 elif answer:
                     self.answers[normalized_question] = answer
                     self._save_answers()
+                    answer_source = "manual"
 
-            if not answer or not self._apply_group_answer(pending_group, answer, options):
-                raise ValueError("A resposta não foi aplicada ou confirmada no campo.")
+            if not answer:
+                self._report_qa(question_text, options, field_type, answer, answer_source, False, "sem_resposta_segura")
+                raise ValueError("Pergunta terminou sem resposta segura.")
+            try:
+                applied = self._apply_group_answer(pending_group, answer, options)
+            except Exception as error:
+                self._report_qa(question_text, options, field_type, answer, answer_source, False, f"erro_ao_aplicar: {sanitize_text(error)}")
+                raise
+            if not applied:
+                self._report_qa(question_text, options, field_type, answer, answer_source, False, "resposta_nao_confirmada_no_campo")
+                raise ValueError("Resposta nao aplicada ou confirmada no campo.")
+            self._report_qa(question_text, options, field_type, answer, answer_source, True, "aplicada_e_confirmada")
             self.status_queue.put(f"Resposta aplicada e conferida para: '{question_text}'.")
             if answered_by_ai:
                 self._pause_after_ai_answer()
@@ -1012,9 +1071,17 @@ class ApplicationModal(BasePage):
             signals = self._collect_screen_signals()
             state = self._classify_screen(current_title, signals)
             self.status_queue.put(f"[Etapa {step}] Tela: '{current_title}' (estado: {state})")
+            if self.report_store:
+                self.report_store.add_event(self.job_report_id, "tela_detectada", {
+                    "etapa": step, "titulo": current_title, "estado": state,
+                    "botoes": signals.get("botoes", []), "perguntas": signals.get("perguntas", []),
+                    "campos": signals.get("campos", []), "contagem_grupos": signals.get("quantidade_grupos_pergunta", 0),
+                })
             if state == "unknown":
                 self.status_queue.put("Tela não reconhecida. Salvando HTML e sinais do modal...")
-                self._save_debug_html(step, current_title, "tela não reconhecida", signals)
+                debug_folder = self._save_debug_html(step, current_title, "tela não reconhecida", signals)
+                if self.report_store:
+                    self.report_store.add_event(self.job_report_id, "artefato_debug_salvo", {"pasta": debug_folder, "etapa": step})
                 self.status_queue.put("ERRO: Sem transição segura para esta tela.")
                 return "FAIL"
 
@@ -1023,10 +1090,14 @@ class ApplicationModal(BasePage):
                 allowed_states = self.ALLOWED_TRANSITIONS.get(expected_transition)
                 if allowed_states and state not in allowed_states:
                     self.status_queue.put("ERRO: Transição inesperada; candidatura interrompida para análise.")
-                    self._save_debug_html(step, current_title, f"transição inesperada de {expected_transition} para {state}", signals)
+                    debug_folder = self._save_debug_html(step, current_title, f"transição inesperada de {expected_transition} para {state}", signals)
+                    if self.report_store:
+                        self.report_store.add_event(self.job_report_id, "artefato_debug_salvo", {"pasta": debug_folder, "etapa": step})
                     return "FAIL"
             try:
                 transition = handlers[state]()
+                if self.report_store:
+                    self.report_store.add_event(self.job_report_id, "etapa_executada", {"etapa": step, "estado": state, "transicao": transition})
                 if transition == "SUCCESS":
                     return "SUCCESS"
                 expected_transition = transition
@@ -1035,8 +1106,11 @@ class ApplicationModal(BasePage):
             except Exception as error:
                 if self.stop_event.is_set():
                     raise InterruptedError("Sinal de parada recebido durante a etapa da candidatura.") from error
+                if self.report_store: self.report_store.add_event(self.job_report_id, "falha", {"etapa": state, "erro": sanitize_text(error)})
                 self.status_queue.put(f"Falha na etapa '{state}': {sanitize_text(error)}")
-                self._save_debug_html(step, current_title, f"falha na etapa {state}: {error}", signals)
+                debug_folder = self._save_debug_html(step, current_title, f"falha na etapa {state}: {error}", signals)
+                if self.report_store:
+                    self.report_store.add_event(self.job_report_id, "artefato_debug_salvo", {"pasta": debug_folder, "etapa": step})
                 return "FAIL"
 
         self.status_queue.put("ERRO: Excedido o número máximo de etapas.")

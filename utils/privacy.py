@@ -6,6 +6,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 _EMAIL_RE = re.compile(r"\b[\w.+%-]+@[\w.-]+\.[A-Za-z]{2,}\b")
 _PHONE_RE = re.compile(r"(?<!\w)(?:\+?\d[\d .()/-]{7,}\d)(?!\w)")
+_ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}(?: \d{2})?")
 _SECRET_RE = re.compile(
     r"(?i)\b(password|passwd|senha|token|secret|api[_-]?key|authorization)\b\s*[:=]\s*([^\s,;]+)"
 )
@@ -25,11 +26,19 @@ def sanitize_url(url: str) -> str:
     return "[url omitida]"
 
 
+def _mask_phone(match: re.Match) -> str:
+    """Mask phone numbers, but keep ISO dates and amounts preceded by a currency sign."""
+    before = match.string[:match.start()].rstrip()
+    if _ISO_DATE_RE.fullmatch(match.group(0)) or before.endswith(("$", "€", "£")):
+        return match.group(0)
+    return "[telefone ocultado]"
+
+
 def sanitize_text(value: object, limit: int = 1200) -> str:
     text = str(value or "").replace("\r", " ").replace("\n", " ")
     text = _URL_RE.sub(lambda match: sanitize_url(match.group(0)), text)
     text = _EMAIL_RE.sub("[email ocultado]", text)
-    text = _PHONE_RE.sub("[telefone ocultado]", text)
+    text = _PHONE_RE.sub(_mask_phone, text)
     text = _SECRET_RE.sub(lambda match: f"{match.group(1)}=[ocultado]", text)
     return text[:limit]
 
@@ -47,5 +56,5 @@ def sanitize_html(html: str) -> str:
         html,
     )
     html = _EMAIL_RE.sub("[email ocultado]", html)
-    html = _PHONE_RE.sub("[telefone ocultado]", html)
+    html = _PHONE_RE.sub(_mask_phone, html)
     return html

@@ -25,6 +25,7 @@ def _path_from_env(name: str, default: Path) -> Path:
 DATA_DIR = _path_from_env("APP_DATA_DIR", _default_data_dir())
 DEBUG_DIR = _path_from_env("APP_DEBUG_DIR", DATA_DIR / "debug")
 LOG_DIR = _path_from_env("APP_LOG_DIR", DATA_DIR / "logs")
+JOB_REPORTS_DIR = DATA_DIR / "relatorios_vagas"
 AI_PROFILE_FILE = _path_from_env("AI_PROFILE_FILE", DATA_DIR / "candidate_profile.txt")
 
 LINKEDIN_EMAIL = os.getenv("LINKEDIN_EMAIL", "").strip()
@@ -104,7 +105,7 @@ def validate_runtime_config() -> None:
 
 
 def ensure_runtime_dirs() -> None:
-    for directory in (DATA_DIR, DEBUG_DIR, LOG_DIR):
+    for directory in (DATA_DIR, DEBUG_DIR, LOG_DIR, JOB_REPORTS_DIR):
         directory.mkdir(parents=True, exist_ok=True)
         if os.name != "nt":
             directory.chmod(0o700)

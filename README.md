@@ -82,6 +82,9 @@ As variáveis disponíveis estão documentadas em `.env.example`:
 | `APP_DATA_DIR`, `APP_DEBUG_DIR`, `APP_LOG_DIR` | Pastas locais para dados, depuração e logs. |
 
 No Windows, os dados ficam por padrão em `%LOCALAPPDATA%\LinkedInCopilot` (incluindo sessão, respostas, histórico e termos excluídos). Logs e artefatos de depuração ficam em subpastas dessa área. O projeto tenta remover valores de campos e dados sensíveis dos snapshots de falha, mas trate os artefatos locais como privados.
+Na interface, clique em **Visualizar relatórios de vagas** para consultar execuções e vagas, ver o JSON completo e abrir a pasta dos arquivos. Relatorios por execucao ficam em `%LOCALAPPDATA%\LinkedInCopilot\relatorios_vagas\<id-da-execucao>\`: `relatorio_execucao.json` resume a busca e `vagas/` tem um JSON por vaga lida. Cada vaga registra dados visiveis do anuncio (cargo, empresa, cidade/regiao/pais, modalidade, tipo de candidatura/vinculo, salario, selos, texto do cartao e descricao quando aberta), decisao de relevancia e justificativa da IA, perguntas/opcoes/respostas e origem (IA, regra, resposta salva ou manual), etapas detectadas, falhas e resultado. O conteudo e sanitizado antes de gravar; mantenha os arquivos privados.
+
+Vagas com aviso de encerramento no LinkedIn são puladas e registradas como `vaga_encerrada`. Em candidaturas externas, o robô procura os dados estruturados `JobPosting` (schema.org) na página aberta da empresa e, quando existem, grava-os em `vaga.dados_site_empresa`. Se a validade informada já passou, o painel mostra um aviso, mas a guia continua aberta para você decidir. Salários são gravados com mínimo, máximo, moeda e unidade em `vaga.salario`, e o vínculo em `vaga.vinculo_categoria`.
 
 ## IA e respostas
 
@@ -111,10 +114,11 @@ python -m unittest discover -s tests -v
 bot/                 Orquestração do processo
 browser/             Criação e conexão do WebDriver
 pages/               Busca, login e fluxo das telas de candidatura
+ui/                  Interface gráfica do painel de controle
 services/            Integração com IA
 utils/               Privacidade, controle e artefatos de depuração
 tests/               Testes unitários
-main_tkinter.py      Interface gráfica principal
+main_tkinter.py      Entrada que inicia a interface separada em `ui/control_panel.py`
 main.py              Entrada de linha de comando
 config.py            Configuração e caminhos da aplicação
 ```

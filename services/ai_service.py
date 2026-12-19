@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import unicodedata
 import re
+from ipaddress import ip_address, ip_network
 from urllib.parse import urlsplit
 
 import requests
@@ -43,6 +44,10 @@ class AIService:
     """
 
     LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+    PRIVATE_NETWORKS = tuple(
+        ip_network(network)
+        for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
+    )
 
     def __init__(
         self,
@@ -63,6 +68,8 @@ class AIService:
         self.timeout = config.AI_TIMEOUT_SECONDS if timeout is None else timeout
         self.profile_context = profile_context if profile_context is not None else config.AI_PROFILE_CONTEXT
         self.response_language = response_language or getattr(config, "AI_RESPONSE_LANGUAGE", "Portuguese")
+        self.last_relevance_debug: dict = {}
+        self.last_answer_debug: dict = {}
         configured_terms = excluded_role_terms
         if configured_terms is None:
             configured_terms = getattr(config, "AI_EXCLUDED_ROLE_TERMS", None)
@@ -91,7 +98,14 @@ class AIService:
             return False
         if endpoint.scheme not in {"http", "https"} or not endpoint.hostname:
             return False
-        return self.allow_remote or endpoint.hostname.lower() in self.LOCAL_HOSTS
+        hostname = endpoint.hostname.lower()
+        if self.allow_remote or hostname in self.LOCAL_HOSTS:
+            return True
+        try:
+            address = ip_address(hostname)
+        except ValueError:
+            return False
+        return any(address in network for network in self.PRIVATE_NETWORKS)
 
     def _chat_completion(
         self,
@@ -159,13 +173,48 @@ class AIService:
     ) -> str:
         """Answer a form question or return UNSURE when profile evidence is insufficient."""
         context = profile_context if profile_context is not None else self.profile_context
-        if not self.enabled or not context or not question.strip() or not self._endpoint_is_allowed():
+        self.last_answer_debug = {
+            "pergunta": question,
+            "opcoes": options or [],
+            "tipo_campo": field_type,
+            "modelo": self.model,
+            "endpoint": self.base_url,
+            "consultada": False,
+            "prompt_enviado": False,
+            "prompt_usuario": "",
+            "pergunta_enviada": "",
+            "resposta_ia": "",
+            "contexto_perfil_enviado": bool(context),
+            "contexto_perfil_caracteres": len(context or ""),
+        }
+        if not self.enabled:
+            self.last_answer_debug["motivo"] = "IA desabilitada"
+            return "UNSURE"
+        if not context or not question.strip():
+            self.last_answer_debug["motivo"] = "pergunta ou contexto do perfil ausente"
+            return "UNSURE"
+        if not self._endpoint_is_allowed():
+            self.last_answer_debug["motivo"] = "endpoint nao permitido"
             return "UNSURE"
         prompt, max_tokens = self._question_prompt(question, options, field_type)
+        self.last_answer_debug.update({
+            "prompt_enviado": True,
+            "prompt_usuario": prompt,
+            "pergunta_enviada": prompt,
+            "max_tokens": max_tokens,
+            "timeout_segundos": self.timeout,
+        })
         try:
             answer = self._chat_completion(prompt, system_context=context, max_tokens=max_tokens)
+            self.last_answer_debug.update({
+                "consultada": True,
+                "resposta_bruta": answer,
+                "resposta_ia": answer,
+                "motivo": "resposta recebida",
+            })
             return "UNSURE" if answer.upper().strip(" .!\n") == "UNSURE" else answer
-        except (requests.RequestException, KeyError, IndexError, TypeError, ValueError):
+        except (requests.RequestException, KeyError, IndexError, TypeError, ValueError) as error:
+            self.last_answer_debug.update({"consultada": True, "erro": str(error), "motivo": "falha na consulta"})
             return ""
 
     @staticmethod
@@ -223,27 +272,55 @@ class AIService:
 
     def assess_job_relevance(self, job_title: str, target_keywords: str) -> bool | None:
         """Return True/False for a clear match/mismatch, or None if uncertain/unavailable."""
+        self.last_relevance_debug = {
+            "cargo": job_title,
+            "alvo": target_keywords,
+            "modelo": self.model,
+            "endpoint": self.base_url,
+            "consultada": False,
+            "prompt_enviado": False,
+            "prompt_usuario": "",
+            "pergunta_enviada": "",
+            "resposta_ia": "",
+            "max_tokens": 8,
+            "timeout_segundos": min(self.timeout, 4),
+        }
         if not job_title or not job_title.strip() or not target_keywords or not target_keywords.strip():
+            self.last_relevance_debug.update({"resultado": "incerto", "motivo": "cargo ou alvo ausente", "origem": "validacao local"})
             return None
         if self._has_unrelated_role_marker(job_title, target_keywords):
+            self.last_relevance_debug.update({"resultado": "nao", "motivo": "cargo marcado como excluido", "origem": "filtro local"})
             return False
         if self.is_adjacent_it_security_role(job_title, target_keywords):
+            self.last_relevance_debug.update({"resultado": "sim", "motivo": "especialidade de seguranca adjacente a TI", "origem": "regra local"})
             return True
         if not self.enabled:
+            self.last_relevance_debug.update({"resultado": "incerto", "motivo": "IA desabilitada", "origem": "configuracao"})
             return None
         if not self._endpoint_is_allowed():
+            self.last_relevance_debug.update({"resultado": "incerto", "motivo": "endpoint nao permitido", "origem": "configuracao"})
             return None
+        prompt = self._relevance_prompt(job_title, target_keywords)
+        self.last_relevance_debug["prompt_enviado"] = True
+        self.last_relevance_debug["prompt_usuario"] = prompt
+        self.last_relevance_debug["pergunta_enviada"] = prompt
+        self.last_relevance_debug["consultada"] = True
         try:
             answer = self._chat_completion(
-                self._relevance_prompt(job_title, target_keywords),
+                prompt,
                 max_tokens=8,
                 timeout=min(self.timeout, 4),
             )
             normalized = self._normalize_relevance_text(answer).strip(" .!\n")
+            self.last_relevance_debug.update({"resposta_bruta": answer, "resposta_ia": answer, "resposta_normalizada": normalized, "origem": "IA"})
             if normalized in {"sim", "yes"}:
+                self.last_relevance_debug.update({"resultado": "sim", "motivo": "IA confirmou compatibilidade"})
                 return True
             if normalized in {"nao", "no"}:
+                self.last_relevance_debug.update({"resultado": "nao", "motivo": "IA rejeitou compatibilidade"})
                 return False
+            self.last_relevance_debug.update({"resultado": "incerto", "motivo": "resposta fora de SIM/NAO/INCERTO"})
             return None
-        except (requests.RequestException, KeyError, IndexError, TypeError, ValueError):
+        except (requests.RequestException, KeyError, IndexError, TypeError, ValueError) as error:
+            self.last_relevance_debug.update({"resultado": "incerto", "motivo": "falha na consulta IA", "erro": str(error), "origem": "IA"})
             return None

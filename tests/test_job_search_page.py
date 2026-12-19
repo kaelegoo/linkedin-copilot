@@ -2,7 +2,7 @@ import unittest
 import threading
 from queue import Queue
 from unittest.mock import Mock
-from selenium.common.exceptions import StaleElementReferenceException
+from selenium.common.exceptions import NoSuchElementException, StaleElementReferenceException
 
 from pages.job_search_page import JobSearchPage
 
@@ -55,6 +55,8 @@ class ExternalJobDetailsTests(unittest.TestCase):
         page = JobSearchPage.__new__(JobSearchPage)
         button = object()
         page.status_queue = Mock()
+        page.driver = Mock()
+        page.driver.find_element.side_effect = NoSuchElementException("banner closed")
         page._find_clickable_element = Mock(return_value=button)
         page._click_external_apply_button = Mock()
 

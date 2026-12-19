@@ -66,6 +66,7 @@ class LinkedinBot:
         raise last_error
 
     def run(self):
+        report_status = "concluida"
         try:
             config.validate_runtime_config()
             config.ensure_runtime_dirs()
@@ -92,6 +93,7 @@ class LinkedinBot:
                 config.URL_BASE_VAGAS,
                 easy_apply_mode=self.application_mode == "easy",
                 work_type=config.TIPO_VAGA,
+                application_mode=self.application_mode,
             )
             self.job_search_page._check_control_signals()
             
@@ -150,11 +152,19 @@ class LinkedinBot:
             self.status_queue.put("--- FIM DO PROCESSO ---")
 
         except InterruptedError as e:
+            report_status = "interrompida"
             self.status_queue.put(f"Processo finalizado pelo usuário: {sanitize_text(e)}")
         except Exception as e:
+            report_status = "erro_fatal"
             self.status_queue.put(f"ERRO FATAL: {sanitize_text(e)}")
             try:
                 folder = save_failure_context(self.driver, "bot_fatal", e)
                 self.status_queue.put(f"Contexto HTML sanitizado salvo em: {folder}")
             except Exception:
                 self.status_queue.put("Falha ao salvar contexto da execução.")
+
+        finally:
+            try:
+                self.job_search_page.report_store.finish_run(report_status)
+            except Exception as report_error:
+                self.status_queue.put(f"AVISO: não foi possível finalizar o relatório da execução: {sanitize_text(report_error)}")
