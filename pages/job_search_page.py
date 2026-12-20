@@ -720,6 +720,17 @@ class JobSearchPage(BasePage):
         if getattr(self, "stop_event", None) is not None and self.stop_event.is_set():
             raise InterruptedError("Sinal de parada recebido.")
 
+    @staticmethod
+    def _ignored_site(url) -> str:
+        """Return the ignored site a link leads to, looking inside LinkedIn's redirect."""
+        if not isinstance(url, str):
+            return ""
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        if host == "linkedin.com" or host.endswith(".linkedin.com"):
+            host = (urlsplit(dict(parse_qsl(parts.query)).get("url", "")).hostname or "").lower()
+        return next((site for site in config.EXTERNAL_IGNORED_SITES if host == site or host.endswith("." + site)), "")
+
     def _find_external_destination(self, main_window: str, job_window: str, timeout: int = 8, tabs_before=()):
         """Encontra a aba do empregador aberta pelo botão externo do LinkedIn."""
         deadline = time.time() + timeout
@@ -1193,6 +1204,12 @@ class JobSearchPage(BasePage):
                                             if button.is_displayed() and button.is_enabled()), False)
                         )
 
+                        ignored_site = self._ignored_site(details_button.get_attribute("href"))
+                        if ignored_site:
+                            self.status_queue.put(f"Candidatura no site {ignored_site}, que está na lista de ignorados. Pulando...")
+                            self._report_skip(report_id, f"site externo ignorado: {ignored_site}")
+                            continue
+
                         self._check_control_signals()
                         self.status_queue.put("Painel da vaga aberto. Clicando em 'Candidatar-se'...")
                         tabs_before = self.driver.window_handles
@@ -1214,6 +1231,17 @@ class JobSearchPage(BasePage):
                             self.status_queue.put("Link de candidatura aberto em outra guia. Você pode continuar usando o navegador.")
                             self._read_external_posting(destination_window, report_id)
                             self._check_control_signals()
+                            # The link may hide the final site behind another redirect.
+                            ignored_site = self._ignored_site(self.driver.current_url)
+                            if ignored_site:
+                                self.status_queue.put(f"O link levou ao site {ignored_site}, que está na lista de ignorados. Fechando...")
+                                if destination_window == main_window:
+                                    self.open_url(results_url)
+                                else:
+                                    self.driver.close()
+                                    self._restore_main_window(main_window)
+                                self._report_skip(report_id, f"site externo ignorado: {ignored_site}")
+                                continue
                             if destination_window == main_window:
                                 # Se o site abriu na mesma aba, recria a busca em outra aba
                                 # para permitir que a pessoa conclua a candidatura externa.

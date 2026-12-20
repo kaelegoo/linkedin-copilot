@@ -73,6 +73,13 @@ LOCATIONS_KEYWORDS = [
     if term.strip()
 ]
 
+# External applications on these sites (and their subdomains) are skipped.
+EXTERNAL_IGNORED_SITES = tuple(
+    site.strip().lower().removeprefix("https://").removeprefix("http://").removeprefix("www.").split("/")[0]
+    for site in os.getenv("EXTERNAL_IGNORED_SITES", "bne.com.br").split(",")
+    if site.strip()
+)
+
 CHROME_EXECUTABLE_PATH = os.getenv(
     "CHROME_EXECUTABLE_PATH",
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",

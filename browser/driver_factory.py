@@ -10,12 +10,13 @@ from selenium.webdriver.chrome.options import Options
 from selenium.common.exceptions import NoSuchWindowException, WebDriverException
 
 
-DEBUGGER_URL = "http://127.0.0.1:9222"
+DEBUGGER_ADDRESS = "127.0.0.1:9222"
+BLANK_PAGES = ("", "about:blank", "chrome://newtab", "chrome://new-tab-page")
 
 
 def _debug_page_targets():
     try:
-        with urlopen(f"{DEBUGGER_URL}/json/list", timeout=1) as response:
+        with urlopen(f"http://{DEBUGGER_ADDRESS}/json/list", timeout=1) as response:
             targets = json.loads(response.read().decode("utf-8"))
         return [
             target for target in targets
@@ -44,31 +45,37 @@ def _wait_for_debug_page(timeout: float = 20.0, stop_event=None):
     )
 
 
-def _linkedin_handles(targets, handles) -> list:
-    """Handles of real LinkedIn tabs, most recent first.
+def _usable_handles(targets, handles) -> list:
+    """Handles of LinkedIn tabs, most recent first, then of blank tabs.
 
     window_handles also lists browser panels, which are not "page" targets. Depending
     on the version, a handle is the target id with or without the CDwindow- prefix.
     """
     by_target = {handle.removeprefix("CDwindow-"): handle for handle in handles}
-    found = []
+    linkedin, blank = [], []
     for target in targets:
-        host = urlsplit(target.get("url") or "").hostname or ""
-        if (host == "linkedin.com" or host.endswith(".linkedin.com")) and target.get("id") in by_target:
-            found.append(by_target[target["id"]])
-    return found
+        handle = by_target.get(target.get("id"))
+        url = target.get("url") or ""
+        host = urlsplit(url).hostname or ""
+        if handle is None:
+            continue
+        if host == "linkedin.com" or host.endswith(".linkedin.com"):
+            linkedin.append(handle)
+        elif url.rstrip("/") in BLANK_PAGES:
+            blank.append(handle)
+    return linkedin + blank
 
 
 def create_driver(stop_event=None) -> webdriver.Chrome:
     """Attach Selenium to a ready Chrome debugging target and select a live tab."""
     targets = _wait_for_debug_page(stop_event=stop_event)
     chrome_options = Options()
-    chrome_options.add_experimental_option("debuggerAddress", "127.0.0.1:9222")
+    chrome_options.add_experimental_option("debuggerAddress", DEBUGGER_ADDRESS)
 
     driver = webdriver.Chrome(options=chrome_options)
     try:
         handles = driver.window_handles
-        for handle in _linkedin_handles(targets, handles):
+        for handle in _usable_handles(targets, handles):
             try:
                 driver.switch_to.window(handle)
                 _ = driver.current_url
