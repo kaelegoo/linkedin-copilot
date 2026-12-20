@@ -25,6 +25,13 @@ class WorkTypeFilterTests(unittest.TestCase):
             with self.subTest(work_type=work_type):
                 self.assertEqual(self._search(work_type), (parameter, accepted))
 
+    def test_simplified_mode_does_not_change_the_search_text(self):
+        page = JobSearchPage.__new__(JobSearchPage)
+        page.status_queue, page.report_store, page.open_url = Queue(), Mock(), Mock()
+        page.search_jobs("TI", "Goiânia", "https://www.linkedin.com/jobs/search/?f_AL=true", easy_apply_mode=True)
+        query = parse_qs(urlsplit(page.open_url.call_args.args[0]).query)
+        self.assertEqual(query, {"keywords": ["TI"], "location": ["Goiânia"]})
+
 
 if __name__ == "__main__":
     unittest.main()

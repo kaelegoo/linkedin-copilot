@@ -761,7 +761,7 @@ class JobSearchPage(BasePage):
         self.pause_event.set()
 
     def search_jobs(self, keywords: str, location: str, base_url: str, easy_apply_mode: bool = True, work_type: str = "Todas", application_mode: str = ""):
-        """Navega para a URL de busca, aplicando o filtro de candidatura simplificada se ativo."""
+        """Navega para a URL de busca; o tipo de candidatura é conferido depois, em cada cartão."""
         mode_text = "Simplificada" if easy_apply_mode else "Normal"
         work_types = self._parse_work_types(work_type)
         self.work_type = ", ".join(work_types) or "Todas"
@@ -784,15 +784,15 @@ class JobSearchPage(BasePage):
             "keywords": keywords,
             "location": location,
         }
-        if easy_apply_mode:
-            query_params["f_AL"] = "true"
+        # No f_AL here: LinkedIn turns it into words added to the search box, changing the
+        # search. Simplified vacancies are recognised by their card instead.
         if work_types:
             query_params["f_WT"] = ",".join(self.WORK_TYPE_PARAMS[name] for name in work_types)
         base_url_parts = urlsplit(base_url)
         base_query = [
             (key, value)
             for key, value in parse_qsl(base_url_parts.query, keep_blank_values=True)
-            if key.lower() != "f_wt"
+            if key.lower() not in ("f_wt", "f_al")
         ]
         base_query.extend(query_params.items())
         url = urlunsplit((

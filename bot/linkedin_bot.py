@@ -107,7 +107,7 @@ class LinkedinBot:
                     # MODO DE CANDIDATURA SIMPLIFICADA
                     status = self.job_search_page.process_easy_apply_jobs(
                         config.CAMINHO_CURRICULO,
-                        defer_normal_jobs=self.application_mode == "all",
+                        defer_normal_jobs=True,
                     )
                     
                     self.job_search_page._check_control_signals()

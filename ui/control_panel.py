@@ -69,8 +69,9 @@ class ControlPanelApp(tk.Tk):
         
         # Variáveis da interface
         self.application_mode_var = tk.StringVar(value="Todos")
+        saved_work_types = self._load_work_types()
         self.work_type_vars = {
-            name: tk.BooleanVar(value=False) for name in ("Presencial", "Híbrida", "Remota")
+            name: tk.BooleanVar(value=name in saved_work_types) for name in ("Presencial", "Híbrida", "Remota")
         }
         self.keywords_var = tk.StringVar(value=config.PALAVRAS_CHAVE)
         self.location_var = tk.StringVar(value=config.LOCALIZACAO)
@@ -90,6 +91,24 @@ class ControlPanelApp(tk.Tk):
         self._create_widgets()
         self.check_queue()
         self.protocol("WM_DELETE_WINDOW", self.on_closing)
+
+    @staticmethod
+    def _load_work_types() -> list:
+        """Last choice made in the panel; before the first one, TIPO_VAGA from .env."""
+        try:
+            saved = json.loads(config.WORK_TYPES_FILE.read_text(encoding="utf-8"))
+            if isinstance(saved, list):
+                return saved
+        except (OSError, ValueError):
+            pass
+        return [name.strip() for name in config.TIPO_VAGA.split(",")]
+
+    def _save_work_types(self):
+        chosen = [name for name, variable in self.work_type_vars.items() if variable.get()]
+        try:
+            config.WORK_TYPES_FILE.write_text(json.dumps(chosen, ensure_ascii=False), encoding="utf-8")
+        except OSError as error:
+            self.update_log_visual(f"AVISO: modalidades não salvas para a próxima vez: {sanitize_text(error)}")
 
     def _create_widgets(self):
         # Frame de Configurações
@@ -124,7 +143,7 @@ class ControlPanelApp(tk.Tk):
         work_type_frame.grid(row=3, column=1, sticky='w', pady=2)
         self.work_type_checks = []
         for name, variable in self.work_type_vars.items():
-            check = tk.Checkbutton(work_type_frame, text=name, variable=variable)
+            check = tk.Checkbutton(work_type_frame, text=name, variable=variable, command=self._save_work_types)
             check.pack(side=tk.LEFT)
             self.work_type_checks.append(check)
         tk.Label(work_type_frame, text="(nenhuma marcada = todas)", fg="gray").pack(side=tk.LEFT, padx=5)

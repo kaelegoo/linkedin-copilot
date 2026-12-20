@@ -63,6 +63,7 @@ else:
 PALAVRAS_CHAVE = os.getenv("PALAVRAS_CHAVE", "Analista de infraestrutura")
 LOCALIZACAO = os.getenv("LOCALIZACAO", "Brasil")
 TIPO_VAGA = os.getenv("TIPO_VAGA", "Todas")
+WORK_TYPES_FILE = DATA_DIR / "work_types.json"
 LOCATIONS_KEYWORDS = [
     term.strip().lower()
     for term in os.getenv("LOCATIONS_KEYWORDS", "remoto,goiânia").split(",")
