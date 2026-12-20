@@ -54,6 +54,14 @@ def bot_thread_worker(status_queue, answer_queue, pause_event, stop_event, appli
             status_queue.put("O robô terminou. Você pode fechar o navegador manualmente.")
         status_queue.put("--- THREAD DO BOT ENCERRADA ---")
 
+# Text shown in the panel -> mode used by the bot. The first one is the default.
+APPLICATION_MODES = {
+    "Todos": "all",
+    "Apenas candidatura simplificada": "easy",
+    "Candidatura por link de acesso": "link",
+}
+
+
 class ControlPanelApp(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -68,12 +76,12 @@ class ControlPanelApp(tk.Tk):
         self.stop_event = threading.Event()
         
         # Variáveis da interface
-        self.application_mode_var = tk.StringVar(value="Todos")
         saved_work_types = self._load_work_types()
         self.work_type_vars = {
             name: tk.BooleanVar(value=name in saved_work_types) for name in ("Presencial", "Híbrida", "Remota")
         }
-        keywords, location = self._load_search_text()
+        keywords, location, application_mode = self._load_search_text()
+        self.application_mode_var = tk.StringVar(value=application_mode)
         self.keywords_var = tk.StringVar(value=keywords)
         self.location_var = tk.StringVar(value=location)
         from services.ai_service import DEFAULT_EXCLUDED_ROLE_TERMS
@@ -113,26 +121,33 @@ class ControlPanelApp(tk.Tk):
 
     @staticmethod
     def _load_search_text() -> tuple:
-        """Last keywords and location used; a missing or empty one comes from .env."""
+        """Last keywords, location and application mode; invalid ones get their default."""
         try:
             saved = json.loads(config.SEARCH_TEXT_FILE.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             saved = {}
         if not isinstance(saved, dict):
             saved = {}
-        return tuple(
+        mode = saved.get("tipo_candidatura")
+        if not isinstance(mode, str) or mode not in APPLICATION_MODES:
+            mode = next(iter(APPLICATION_MODES))
+        return *(
             value if isinstance(value, str) and value.strip() else default
             for value, default in (
                 (saved.get("cargo"), config.PALAVRAS_CHAVE), (saved.get("localizacao"), config.LOCALIZACAO),
             )
-        )
+        ), mode
 
     def _save_search_text(self):
-        values = {"cargo": self.keywords_var.get().strip(), "localizacao": self.location_var.get().strip()}
+        values = {
+            "cargo": self.keywords_var.get().strip(),
+            "localizacao": self.location_var.get().strip(),
+            "tipo_candidatura": self.application_mode_var.get(),
+        }
         try:
             config.SEARCH_TEXT_FILE.write_text(json.dumps(values, ensure_ascii=False), encoding="utf-8")
         except OSError as error:
-            self.update_log_visual(f"AVISO: cargo e localização não salvos para a próxima vez: {sanitize_text(error)}")
+            self.update_log_visual(f"AVISO: dados da busca não salvos para a próxima vez: {sanitize_text(error)}")
 
     def _create_widgets(self):
         # Frame de Configurações
@@ -177,7 +192,7 @@ class ControlPanelApp(tk.Tk):
         self.application_mode_combo = ttk.Combobox(
             settings_frame,
             textvariable=self.application_mode_var,
-            values=("Todos", "Apenas candidatura simplificada", "Candidatura por link de acesso"),
+            values=tuple(APPLICATION_MODES),
             state="readonly",
             width=47,
         )
@@ -528,11 +543,7 @@ class ControlPanelApp(tk.Tk):
         self.pause_event.set()
         self.stop_event.clear()
 
-        application_mode = {
-            "Todos": "all",
-            "Apenas candidatura simplificada": "easy",
-            "Candidatura por link de acesso": "link",
-        }[self.application_mode_var.get()]
+        application_mode = APPLICATION_MODES[self.application_mode_var.get()]
         keywords = self.keywords_var.get()
         location = self.location_var.get()
         work_type = ", ".join(name for name, chosen in self.work_type_vars.items() if chosen.get()) or "Todas"

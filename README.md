@@ -54,7 +54,7 @@ Na interface:
 1. Informe o cargo ou as palavras-chave e a localização da busca.
 2. Marque uma ou mais modalidades (nenhuma marcada busca todas) e escolha o tipo de candidatura.
 3. Em **Selecionar termos...**, marque cargos que não devem ser considerados e, se necessário, adicione termos separados por vírgulas. Clique em **Aplicar** para salvar a seleção.
-4. Clique em **Iniciar**. O cargo, a localização e as modalidades ficam salvos para a próxima abertura. Use **Pausar**, **Continuar** ou **Parar** para controlar o processo.
+4. Clique em **Iniciar**. O cargo, a localização, as modalidades e o tipo de candidatura ficam salvos para a próxima abertura. Use **Pausar**, **Continuar** ou **Parar** para controlar o processo.
 
 O painel de acompanhamento mostra a vaga atual, a etapa da candidatura, o estado do processo e o progresso da lista; o log abaixo continua exibindo os eventos detalhados. A janela de controle não fica fixa sobre o Chrome, para que seja possível acompanhar visualmente a navegação.
 

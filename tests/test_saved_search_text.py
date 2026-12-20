@@ -53,6 +53,23 @@ class SavedSearchTextTests(unittest.TestCase):
                 app.destroy()
                 self.assertEqual(shown, ("Padrão", "Goiânia" if "Goiânia" in content else "Brasil"))
 
+    def test_application_mode_is_kept_and_unknown_values_are_ignored(self):
+        app, _ = self._open()
+        self.assertEqual(app.application_mode_var.get(), "Todos")
+        app.application_mode_var.set("Apenas candidatura simplificada")
+        app.on_closing()
+        for content, expected in (
+            (None, "Apenas candidatura simplificada"),
+            ('{"tipo_candidatura": "Outro"}', "Todos"), ('{"tipo_candidatura": []}', "Todos"),
+        ):
+            with self.subTest(content=content):
+                if content:
+                    self.file.write_text(content, encoding="utf-8")
+                app, _ = self._open()
+                shown = app.application_mode_var.get()
+                app.destroy()
+                self.assertEqual(shown, expected)
+
 
 if __name__ == "__main__":
     unittest.main()
