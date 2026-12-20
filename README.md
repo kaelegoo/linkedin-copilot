@@ -58,7 +58,13 @@ Na interface:
 
 O painel de acompanhamento mostra a vaga atual, a etapa da candidatura, o estado do processo e o progresso da lista; o log abaixo continua exibindo os eventos detalhados. A janela de controle não fica fixa sobre o Chrome, para que seja possível acompanhar visualmente a navegação.
 
-O modo **Todos** considera candidaturas simplificadas e vagas por link. Os modos específicos limitam a busca a candidatura simplificada ou a candidatura por link. Candidaturas externas podem exigir ações manuais no site da empresa; acompanhe a janela aberta.
+O modo **Todos** processa, em cada página, primeiro todas as candidaturas simplificadas e depois as vagas por link. Os modos específicos limitam a busca a candidatura simplificada ou a candidatura por link. Candidaturas externas podem exigir ações manuais no site da empresa; acompanhe a janela aberta.
+
+## Executável para Windows
+
+Para gerar o executável, dê dois cliques em `criar_executavel.bat` (requer Python e internet). O arquivo `LinkedInCopilot.exe` é criado na pasta do projeto e abre a interface sem precisar do Python.
+
+O executável lê o `.env` e os caminhos relativos a partir da pasta onde ele está. Para usá-lo em outro lugar, copie também o `.env` e, se os caminhos configurados forem relativos, a pasta de dados e o perfil profissional. O Chrome continua sendo necessário, e a primeira conexão pode precisar de internet para obter o ChromeDriver. Não compartilhe o `.env`. Gere o executável novamente sempre que o código mudar.
 
 ## Configuração
 

@@ -17,3 +17,9 @@ __pycache__
 .pytest_cache/
 .coverage
 htmlcov/
+
+# Executable build
+.venv/
+.venv-build/
+build/
+*.exe

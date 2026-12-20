@@ -1,8 +1,11 @@
+import tempfile
 import unittest
 import threading
+from pathlib import Path
 from queue import Queue
 from unittest.mock import Mock
-from selenium.common.exceptions import NoSuchElementException, StaleElementReferenceException
+from selenium import webdriver
+from selenium.common.exceptions import ElementClickInterceptedException, NoSuchElementException, StaleElementReferenceException, TimeoutException, WebDriverException
 
 from pages.job_search_page import JobSearchPage
 
@@ -77,6 +80,9 @@ class ExternalJobDetailsTests(unittest.TestCase):
         title = _Element("Candidatar-se à vaga de Assistente TI - Goiânia GO no site da empresa")
 
         class Job:
+            def get_attribute(self, name):
+                return None
+
             def find_element(self, by, selector):
                 return _Element("Assistente  TI - Goiânia GO with verification")
 
@@ -131,6 +137,76 @@ class ExternalJobDetailsTests(unittest.TestCase):
         page.driver = Driver()
         page.driver.switch_to = FocusGuard()
         self.assertEqual(page._find_external_destination("main", "main", timeout=0.1), "apply")
+
+    def test_card_click_falls_back_when_a_fixed_bar_covers_it(self):
+        page = JobSearchPage.__new__(JobSearchPage)
+        page.driver = Mock()
+        card = Mock()
+        target = card.find_element.return_value
+        target.click.side_effect = ElementClickInterceptedException("covered")
+        page._refresh_job_card = Mock(return_value=card)
+        page._click_job_card("1", 0)
+        page.driver.execute_script.assert_called_with("arguments[0].click();", target)
+
+    def test_open_job_clicks_again_only_once_when_details_do_not_load(self):
+        page = JobSearchPage.__new__(JobSearchPage)
+        page.status_queue = Mock()
+        page._check_control_signals = Mock()
+        page._click_job_card = Mock()
+        wait = Mock(side_effect=[TimeoutException(), "panel"])
+        self.assertEqual(page._open_job("1", 0, wait), "panel")
+        self.assertEqual(page._click_job_card.call_count, 2)
+        with self.assertRaises(TimeoutException):
+            page._open_job("1", 0, Mock(side_effect=TimeoutException()))
+
+
+NEW_LAYOUT_HTML = """<!doctype html><meta charset="utf-8"><main>
+<div role="button" componentkey="job-card-component-ref-111"><div componentkey="job-card-component-ref-111">
+<p><span>Selecionada, Analista de TI (vaga verificada)</span><span aria-hidden="true">Analista de TI<span> </span></span></p>
+<div><p>Acme</p></div><p>Goiânia, GO (Remoto)</p><p>há 2 dias</p></div></div>
+<div role="button" componentkey="job-card-component-ref-222"><div componentkey="job-card-component-ref-222">
+<p>Suporte</p><div><p>Beta</p></div><p>Goiânia, GO</p><p>Candidatou-se</p><p>Candidatura simplificada</p></div></div>
+<div data-sdui-screen="x.SemanticJobDetails"><a href="/jobs/view/111/">Analista de TI</a>
+<a aria-label="Candidatar-se no site da empresa" href="/safety/go/?url=x">Candidatar-se</a>
+<button aria-label="Candidatura simplificada a outra vaga" hidden>x</button></div></main>"""
+
+
+class NewResultsLayoutTests(unittest.TestCase):
+    """Run the selectors in a real headless browser against the new LinkedIn markup."""
+
+    @classmethod
+    def setUpClass(cls):
+        options = webdriver.ChromeOptions()
+        options.add_argument("--headless=new")
+        try:
+            cls.driver = webdriver.Chrome(options=options)
+        except WebDriverException as error:
+            raise unittest.SkipTest(f"Chrome indisponivel: {error}")
+        cls.addClassCleanup(cls.driver.quit)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "page.html"
+            path.write_text(NEW_LAYOUT_HTML, encoding="utf-8")
+            cls.driver.get(path.as_uri())
+
+    def setUp(self):
+        self.page = JobSearchPage.__new__(JobSearchPage)
+        self.page.driver = self.driver
+        self.cards = self.driver.find_elements(*JobSearchPage.JOB_LIST_ITEM)
+
+    def test_reads_cards(self):
+        self.assertEqual([self.page._card_job_id(card) for card in self.cards], ["111", "222"])
+        details = self.page._job_report_details(self.cards[0])
+        self.assertEqual((details["title"], details["company"]), ("Analista de TI", "Acme"))
+        self.assertEqual((details["cidade"], details["modalidade"]), ("Goiânia", "Remota"))
+        self.assertEqual(details["url"], "https://www.linkedin.com/jobs/view/111/")
+        self.assertEqual([self.page._card_is_applied(card) for card in self.cards], [False, True])
+
+    def test_apply_control_belongs_to_the_selected_job(self):
+        panel, control = self.page._new_details_control("111", easy_apply=False)
+        self.assertEqual(control.text, "Candidatar-se")
+        self.assertEqual(self.page._wait_for_job_details(self.cards[0], timeout=1, job_id="111"), panel)
+        self.assertEqual(self.page._new_details_control("222", easy_apply=False), (None, None))
+        self.assertEqual(self.page._new_details_control("111", easy_apply=True), (panel, None))
 
 
 if __name__ == "__main__":

@@ -107,7 +107,7 @@ class LinkedinBot:
                     # MODO DE CANDIDATURA SIMPLIFICADA
                     status = self.job_search_page.process_easy_apply_jobs(
                         config.CAMINHO_CURRICULO,
-                        process_normal_jobs=self.application_mode == "all",
+                        defer_normal_jobs=self.application_mode == "all",
                     )
                     
                     self.job_search_page._check_control_signals()
@@ -115,8 +115,6 @@ class LinkedinBot:
                         self.status_queue.put("!!! LIMITE DE CANDIDATURAS ATINGIDO !!!")
                         if self.application_mode == "all":
                             self.status_queue.put("Limite de simplificadas atingido. Processando vagas normais por link nesta página...")
-                            self.job_search_page.process_normal_jobs()
-                            self.job_search_page._check_control_signals()
                             current_mode = "link"
                             continue
                         self.status_queue.put("Encerrando: o modo selecionado aceita apenas candidatura simplificada.")
@@ -124,12 +122,9 @@ class LinkedinBot:
 
                     if status == "PAGE_RELOADED":
                         self.status_queue.put("Candidatura realizada. Re-analisando a página...")
-                        if self.application_mode != "all":
-                            continue
+                        continue
 
-                    normal_jobs_processed = status == "NORMAL_PROCESSED"
-
-                    if self.application_mode == "all" and not normal_jobs_processed:
+                    if self.application_mode == "all":
                         self.status_queue.put("Processando vagas normais por link nesta página...")
                         self.job_search_page.process_normal_jobs()
                         self.job_search_page._check_control_signals()

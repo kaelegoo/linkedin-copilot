@@ -1,12 +1,15 @@
 """Application settings. Personal values are loaded from the local .env file."""
 
 import os
+import sys
 import json
 from pathlib import Path
 
 from dotenv import load_dotenv
 
-ROOT_DIR = Path(__file__).resolve().parent
+# The packaged .exe unpacks its code to a temporary folder, so user files
+# (.env, data, candidate profile) are read from the folder holding the .exe.
+ROOT_DIR = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 load_dotenv(ROOT_DIR / ".env")
 
 

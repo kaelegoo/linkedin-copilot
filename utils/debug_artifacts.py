@@ -35,6 +35,8 @@ def save_failure_context(driver, stage: str, error: object, signals: dict = None
               root = document.querySelector(candidate);
               if (root) break;
             }
+            // Unknown layout: keep the main content so the failure can be diagnosed.
+            if (!root && selector) root = document.querySelector('main');
             if (!root) return '<!-- componente da tela não encontrado -->';
             const clone = root.cloneNode(true);
             clone.querySelectorAll('script,iframe, input[type="hidden"]').forEach(node => node.remove());

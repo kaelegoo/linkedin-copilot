@@ -122,6 +122,7 @@ class SearchPageIntegrationTests(unittest.TestCase):
         link.get_attribute.return_value = "Analista de TI with verification"
         job = Mock()
         job.find_element.return_value = link
+        job.get_attribute.return_value = None
         self.assertIs(self.page._wait_for_job_details(job, timeout=1), panel)
 
     def test_expired_external_posting_is_recorded_and_warned(self):

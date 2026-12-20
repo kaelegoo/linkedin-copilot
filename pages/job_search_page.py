@@ -14,7 +14,7 @@ from selenium.webdriver.support.ui import Select, WebDriverWait
 from pages.base_page import BasePage
 from pages.application_modal import ApplicationModal
 from services.ai_service import AIService
-from selenium.common.exceptions import TimeoutException, NoSuchElementException, StaleElementReferenceException, WebDriverException
+from selenium.common.exceptions import ElementClickInterceptedException, TimeoutException, NoSuchElementException, StaleElementReferenceException, WebDriverException
 from utils.debug_artifacts import save_failure_context
 from utils.job_posting import find_closed_notice, is_expired, normalize_contract_type, parse_job_postings, parse_salary
 from utils.job_reports import JobReportStore
@@ -28,7 +28,11 @@ class JobSearchPage(BasePage):
     """
     
     # --- Locators ---
-    JOB_LIST_ITEM = (By.CSS_SELECTOR, "li[data-occludable-job-id]")
+    # LinkedIn serves two layouts: the classic /jobs/search/ list and the newer
+    # /jobs/search-results/ page, whose class names are random. There we rely only
+    # on componentkey, data-* attributes, links and accessible labels.
+    JOB_LIST_ITEM = (By.CSS_SELECTOR, "li[data-occludable-job-id], div[role='button'][componentkey^='job-card-component-ref-']")
+    NEW_DETAILS_PANEL = (By.CSS_SELECTOR, "div[data-sdui-screen$='SemanticJobDetails']")
     JOB_TITLE_LINK = (By.CSS_SELECTOR, "a.job-card-container__link")
     JOB_LOCATION_TEXT = (By.CSS_SELECTOR, "div.artdeco-entity-lockup__caption span[dir='ltr']")
     APPLIED_INDICATOR = (By.CSS_SELECTOR, ".job-card-container__footer-job-state")
@@ -47,9 +51,9 @@ class JobSearchPage(BasePage):
     EASY_APPLY_TAG = (By.XPATH, ".//*[contains(., 'Candidatura simplificada')]")
     CLOSE_MODAL_BUTTON = (By.CSS_SELECTOR, "button[aria-label='Fechar']")
     DISCARD_BUTTON = (By.CSS_SELECTOR, "button[data-control-name='discard_application_confirm_btn']")
-    NEXT_PAGE_BUTTON = (By.CSS_SELECTOR, "button[aria-label='Ver próxima página']")
-    JOB_DETAILS_PANEL = (By.CSS_SELECTOR, ".jobs-search__job-details--wrapper")
-    JOB_DETAILS_TITLE = (By.CSS_SELECTOR, "h1, h2, .job-details-jobs-unified-top-card__job-title")
+    NEXT_PAGE_BUTTON = (By.CSS_SELECTOR, "button[aria-label='Ver próxima página'], button[data-testid='pagination-controls-next-button-visible']")
+    JOB_DETAILS_PANEL = (By.CSS_SELECTOR, ".jobs-search__job-details--wrapper, div[data-sdui-screen$='SemanticJobDetails']")
+    JOB_DETAILS_TITLE = (By.CSS_SELECTOR, "h1, h2, .job-details-jobs-unified-top-card__job-title, a[href*='/jobs/view/']")
 
     def __init__(self, driver: WebDriver, status_queue: Queue, answer_queue: Queue, pause_event: threading.Event, stop_event: threading.Event):
         super().__init__(driver)
@@ -63,6 +67,7 @@ class JobSearchPage(BasePage):
         self.work_type = "Todas"
         self.ai_service = AIService()
         self._last_job_started_at = None
+        self._easy_handled_ids = set()
         self.report_store = JobReportStore()
 
     @staticmethod
@@ -75,6 +80,62 @@ class JobSearchPage(BasePage):
             except (NoSuchElementException, StaleElementReferenceException):
                 continue
         return ""
+
+    @staticmethod
+    def _card_job_id(job) -> str:
+        """Return the vacancy ID in either results layout."""
+        job_id = job.get_attribute("data-occludable-job-id")
+        if job_id:
+            return job_id
+        match = re.search(r"job-card-component-ref-(\d+)", job.get_attribute("componentkey") or "")
+        return match.group(1) if match else ""
+
+    @staticmethod
+    def _new_card_fields(job) -> dict:
+        """Read title, company and location: the first three paragraphs of a new-layout card."""
+        if not (job.get_attribute("componentkey") or "").startswith("job-card-component-ref-"):
+            return {}
+        paragraphs = job.find_elements(By.CSS_SELECTOR, "p")[:3]
+        if len(paragraphs) < 3:
+            return {}
+        # The screen-reader copy of the title has extra words such as "Selecionada".
+        visible_title = paragraphs[0].find_elements(By.CSS_SELECTOR, "span[aria-hidden='true']")
+        texts = [(visible_title or paragraphs)[0].text, paragraphs[1].text, paragraphs[2].text]
+        return dict(zip(("title", "company", "location"), (" ".join(text.split()) for text in texts)))
+
+    def _card_location(self, job) -> str:
+        return self._new_card_fields(job).get("location") or job.find_element(*self.JOB_LOCATION_TEXT).text
+
+    def _card_is_applied(self, job) -> bool:
+        if self._new_card_fields(job):
+            lines = {line.strip().casefold() for line in (job.text or "").splitlines()}
+            return bool(lines & {"candidatou-se", "applied"})
+        try:
+            return "candidatou-se" in job.find_element(*self.APPLIED_INDICATOR).text.lower()
+        except NoSuchElementException:
+            return False
+
+    def _new_details_control(self, job_id: str, easy_apply: bool):
+        """Find the visible apply control in the new details panel of exactly this vacancy.
+
+        Returns (panel, control); either may be None while the panel loads.
+        """
+        if not job_id:
+            return None, None
+        for panel in self.driver.find_elements(*self.NEW_DETAILS_PANEL):
+            try:
+                if not panel.find_elements(By.CSS_SELECTOR, f"a[href*='/jobs/view/{job_id}']"):
+                    continue
+                for control in panel.find_elements(By.CSS_SELECTOR, "a[aria-label], button[aria-label]"):
+                    label = (control.get_attribute("aria-label") or "").casefold()
+                    is_easy = "candidatura simplificada" in label or "easy apply" in label
+                    is_external = label.startswith(("candidatar-se", "apply")) and not is_easy
+                    if (is_easy if easy_apply else is_external) and control.is_displayed() and control.is_enabled():
+                        return panel, control
+                return panel, None
+            except StaleElementReferenceException:
+                continue
+        return None, None
 
     @staticmethod
     def _split_job_location(location: str):
@@ -98,13 +159,14 @@ class JobSearchPage(BasePage):
         return {"cidade": city, "regiao": region, "pais": country, "modalidade": mode}
 
     def _job_report_details(self, job) -> dict:
-        job_id = job.get_attribute("data-occludable-job-id") or ""
+        job_id = self._card_job_id(job)
         title = self._job_title(job)
-        location = self._first_visible_text(job, (
+        new_fields = self._new_card_fields(job)
+        location = new_fields.get("location") or self._first_visible_text(job, (
             "div.artdeco-entity-lockup__caption span[dir='ltr']",
             ".job-card-container__metadata-item",
         ))
-        company = self._first_visible_text(job, (
+        company = new_fields.get("company") or self._first_visible_text(job, (
             ".artdeco-entity-lockup__subtitle span",
             ".job-card-container__primary-description",
             "[data-test-job-card-company-name]",
@@ -113,7 +175,7 @@ class JobSearchPage(BasePage):
         try:
             href = job.find_element(*self.JOB_TITLE_LINK).get_attribute("href") or ""
         except (NoSuchElementException, StaleElementReferenceException):
-            href = ""
+            href = f"https://www.linkedin.com/jobs/view/{job_id}/" if job_id else ""
         card_text = "\n".join(line.strip() for line in (job.text or "").splitlines() if line.strip())
         labels = []
         for selector in (".job-card-container__footer-item", ".job-card-container__metadata-item"):
@@ -202,6 +264,7 @@ class JobSearchPage(BasePage):
             ".jobs-box__html-content",
             ".jobs-description-content__text",
             "#job-details",
+            "[data-testid='expandable-text-box']",
         ))
         if description:
             self.report_store.update_job(report_id, vaga={"descricao": description})
@@ -231,13 +294,18 @@ class JobSearchPage(BasePage):
                 return notice
         return ""
 
-    def _wait_for_easy_apply(self, expected_title: str):
+    def _wait_for_easy_apply(self, expected_title: str, job_id: str = ""):
         """Wait for either the apply button or a closed notice; return (button, notice)."""
         def ready(driver):
             self._check_control_signals()
             notice = self._closed_notice_in_details(expected_title)
             if notice:
                 return None, notice
+            panel, control = self._new_details_control(job_id, easy_apply=True)
+            if control is not None:
+                return control, ""
+            if panel is not None:
+                return False
             button = EC.element_to_be_clickable(self.APPLY_BUTTON)(driver)
             return (button, "") if button else False
 
@@ -314,6 +382,9 @@ class JobSearchPage(BasePage):
 
     def _job_title(self, job) -> str:
         try:
+            new_title = self._new_card_fields(job).get("title")
+            if new_title:
+                return new_title
             title = job.find_element(*self.JOB_TITLE_LINK)
             return " ".join((title.get_attribute("aria-label") or title.text or "").split())
         except (NoSuchElementException, StaleElementReferenceException):
@@ -325,14 +396,25 @@ class JobSearchPage(BasePage):
         if job_id:
             for card in cards:
                 try:
-                    if card.get_attribute("data-occludable-job-id") == job_id:
+                    if self._card_job_id(card) == job_id:
                         return card
                 except StaleElementReferenceException:
                     continue
         return cards[index] if index < len(cards) else None
 
+    def _keep_page_active(self):
+        """Let LinkedIn update while its tab is covered or minimized, without taking focus.
+
+        The new layout may ignore card clicks while the page considers itself hidden.
+        """
+        try:
+            self.driver.execute_cdp_cmd("Emulation.setFocusEmulationEnabled", {"enabled": True})
+        except WebDriverException:
+            pass
+
     def _click_job_card(self, job_id: str, index: int):
         """Click a freshly located card, retrying if LinkedIn redraws during the click."""
+        self._keep_page_active()
         last_error = None
         for _ in range(3):
             card = self._refresh_job_card(job_id, index)
@@ -343,11 +425,29 @@ class JobSearchPage(BasePage):
                     target = card.find_element(By.CSS_SELECTOR, "div.job-card-container")
                 except NoSuchElementException:
                     target = card
-                target.click()
+                # Fixed bars (messages, header) can cover cards near the edges.
+                self.driver.execute_script(
+                    "arguments[0].scrollIntoView({block: 'center', behavior: 'instant'});", target
+                )
+                try:
+                    target.click()
+                except ElementClickInterceptedException:
+                    self.driver.execute_script("arguments[0].click();", target)
                 return
             except StaleElementReferenceException as error:
                 last_error = error
         raise StaleElementReferenceException(f"Job card kept changing before click: {last_error}")
+
+    def _open_job(self, job_id: str, index: int, wait_for_details):
+        """Open a card and wait for its details, clicking once more if the panel does not load."""
+        self._click_job_card(job_id, index)
+        try:
+            return wait_for_details()
+        except TimeoutException:
+            self._check_control_signals()
+            self.status_queue.put("Os detalhes da vaga não abriram; tentando mais uma vez...")
+            self._click_job_card(job_id, index)
+            return wait_for_details()
 
     def _is_job_relevant(self, job, report_id: str | None = None) -> bool:
         title = self._job_title(job)
@@ -575,20 +675,17 @@ class JobSearchPage(BasePage):
             time.sleep(0.25)
         return None
 
-    def _wait_for_job_details(self, job, timeout: int = 10):
+    def _wait_for_job_details(self, job, timeout: int = 10, job_id: str = "", expected_title: str = ""):
         """Espera o painel atualizar para a mesma vaga selecionada no cartão."""
-        try:
-            title_link = job.find_element(*self.JOB_TITLE_LINK)
-            expected_title = (title_link.get_attribute("aria-label") or title_link.text or "").strip().lower()
-            expected_title = expected_title.split(" with verification")[0].strip()
-            expected_title = " ".join(expected_title.split())
-        except (NoSuchElementException, StaleElementReferenceException):
-            expected_title = ""
+        expected_title = self._clean_job_title(expected_title or self._job_title(job))
 
         def matching_details(driver):
             # A closed vacancy never shows the apply button; do not wait for it.
             if self._closed_notice_in_details(expected_title):
                 return driver.find_elements(*self.JOB_DETAILS_PANEL)[0]
+            new_panel, control = self._new_details_control(job_id, easy_apply=False)
+            if control is not None:
+                return new_panel
             for panel in driver.find_elements(By.CSS_SELECTOR, ".jobs-search__job-details--wrapper"):
                 title_candidates = [panel.get_attribute("aria-label") or ""]
                 title_candidates.extend(
@@ -708,12 +805,40 @@ class JobSearchPage(BasePage):
             self.status_queue.put(f"HTML sanitizado salvo em: {folder}")
             return 0
             
-    def process_easy_apply_jobs(self, curriculum_path: str, process_normal_jobs: bool = False) -> str:
-        """Processa simplificadas e pode iniciar imediatamente a etapa de links."""
+    def _skip_in_easy_pass(self, index: int, defer_normal_jobs: bool) -> bool:
+        """Skip, without delay or report, cards already handled or left for the link pass.
+
+        The list is read again after every submitted application, so handled cards must
+        not be retried nor have their recorded outcome overwritten.
+        """
+        try:
+            cards = self.driver.find_elements(*self.JOB_LIST_ITEM)
+            if index >= len(cards):
+                return False
+            card = cards[index]
+            if self._card_job_id(card) in self._easy_handled_ids:
+                return True
+            if not defer_normal_jobs:
+                return False
+            # The classic layout only renders a card's content when it is on screen.
+            self.driver.execute_script("arguments[0].scrollIntoView({block: 'center', behavior: 'instant'});", card)
+            try:
+                WebDriverWait(self.driver, 2, poll_frequency=0.1).until(lambda _: (card.text or "").strip())
+            except TimeoutException:
+                return False
+            return not card.find_elements(*self.EASY_APPLY_TAG)
+        except StaleElementReferenceException:
+            return False
+
+    def process_easy_apply_jobs(self, curriculum_path: str, defer_normal_jobs: bool = False) -> str:
+        """Processa as simplificadas da página; as vagas por link podem ficar para a etapa seguinte."""
         job_count = self._get_job_count()
         if job_count == 0: return "FAIL"
             
         for i in range(job_count):
+            self._check_control_signals()
+            if self._skip_in_easy_pass(i, defer_normal_jobs):
+                continue
             self._wait_between_jobs()
             self.status_queue.put(f"--- Verificando vaga {i + 1} de {job_count} ---")
             
@@ -729,19 +854,18 @@ class JobSearchPage(BasePage):
                 self.driver.execute_script("arguments[0].scrollIntoView({block: 'center', behavior: 'smooth'});", job)
                 original_style = self._highlight_element(job)
 
-                job_id = job.get_attribute('data-occludable-job-id')
+                job_id = self._card_job_id(job)
+                if job_id:
+                    self._easy_handled_ids.add(job_id)
                 if job_id in self.applied_job_ids:
                     self.status_queue.put(f"Vaga {job_id} já está no histórico. Pulando...")
                     self._report_skip(report_id, "vaga ja consta no historico local")
                     continue
                 
-                try:
-                    applied_indicator = job.find_element(*self.APPLIED_INDICATOR)
-                    if "candidatou-se" in applied_indicator.text.lower():
-                        self.status_queue.put(f"Vaga já marcada como candidatada na página. Pulando...")
-                        self._report_skip(report_id, "LinkedIn indica candidatura ja realizada")
-                        continue
-                except NoSuchElementException: pass
+                if self._card_is_applied(job):
+                    self.status_queue.put("Vaga já marcada como candidatada na página. Pulando...")
+                    self._report_skip(report_id, "LinkedIn indica candidatura ja realizada")
+                    continue
 
                 closed_notice = find_closed_notice(job.text)
                 if closed_notice:
@@ -751,17 +875,11 @@ class JobSearchPage(BasePage):
                 try:
                     job.find_element(*self.EASY_APPLY_TAG)
                 except NoSuchElementException:
-                    if process_normal_jobs:
-                        self.status_queue.put("Vaga normal encontrada. Abrindo imediatamente a candidatura por link...")
-                        self._report_skip(report_id, "vaga sera analisada pelo fluxo externo")
-                        self.process_normal_jobs()
-                        return "NORMAL_PROCESSED"
                     self.status_queue.put("Vaga normal reservada para a etapa de candidatura por link.")
                     self._report_skip(report_id, "vaga externa reservada para o fluxo correspondente")
                     continue
 
-                location_element = job.find_element(*self.JOB_LOCATION_TEXT)
-                location_text = location_element.text.lower()
+                location_text = self._card_location(job).lower()
                 if self.location_keywords and not any(keyword in location_text for keyword in self.location_keywords):
                     self.status_queue.put(f"Pulando vaga. Localização '{location_text}' não corresponde ao filtro.")
                     self._report_skip(report_id, f"localizacao fora do filtro: {location_text}")
@@ -778,7 +896,7 @@ class JobSearchPage(BasePage):
                     self.status_queue.put("O cartão da vaga mudou durante a análise; pulando este item.")
                     self._report_skip(report_id, "cartao mudou durante a avaliacao de relevancia")
                     continue
-                location_text = job.find_element(*self.JOB_LOCATION_TEXT).text
+                location_text = self._card_location(job)
 
                 self.status_queue.put(f"Localização OK: '{location_text}'. Processando candidatura...")
 
@@ -788,10 +906,11 @@ class JobSearchPage(BasePage):
                     self.report_store.add_event(report_id, "inicio_candidatura_simplificada")
                     self._check_control_signals()
                     job_title = self._job_title(job)
-                    self._click_job_card(job_id, i)
+                    apply_button, closed_notice = self._open_job(
+                        job_id, i, lambda: self._wait_for_easy_apply(job_title, job_id)
+                    )
                     self._capture_job_description(report_id)
                     self._check_control_signals()
-                    apply_button, closed_notice = self._wait_for_easy_apply(job_title)
                     if closed_notice:
                         self._skip_closed_job(report_id, closed_notice)
                         continue
@@ -876,6 +995,9 @@ class JobSearchPage(BasePage):
 
         main_window = self.driver.current_window_handle
         for i in range(job_count):
+            self._check_control_signals()
+            if self._skip_in_easy_pass(i, defer_normal_jobs=False):
+                continue
             self._wait_between_jobs()
             self.status_queue.put(f"--- Verificando vaga {i + 1} de {job_count} ---")
 
@@ -892,27 +1014,23 @@ class JobSearchPage(BasePage):
                 self.driver.execute_script("arguments[0].scrollIntoView({block: 'center', behavior: 'auto'});", job)
                 original_style = self._highlight_element(job)
 
-                job_id = job.get_attribute('data-occludable-job-id')
+                job_id = self._card_job_id(job)
                 if job_id in self.applied_job_ids:
                     self.status_queue.put(f"Vaga {job_id} já está no histórico. Pulando...")
                     self._report_skip(report_id, "vaga ja consta no historico local")
                     continue
                 
-                try:
-                    applied_indicator = job.find_element(*self.APPLIED_INDICATOR)
-                    if "candidatou-se" in applied_indicator.text.lower():
-                        self.status_queue.put("Vaga já candidatada na página. Pulando...")
-                        self._report_skip(report_id, "LinkedIn indica candidatura ja realizada")
-                        continue
-                except NoSuchElementException: pass
+                if self._card_is_applied(job):
+                    self.status_queue.put("Vaga já candidatada na página. Pulando...")
+                    self._report_skip(report_id, "LinkedIn indica candidatura ja realizada")
+                    continue
 
                 closed_notice = find_closed_notice(job.text)
                 if closed_notice:
                     self._skip_closed_job(report_id, closed_notice)
                     continue
 
-                location_element = job.find_element(*self.JOB_LOCATION_TEXT)
-                location_text = location_element.text.lower()
+                location_text = self._card_location(job).lower()
                 if self.location_keywords and not any(keyword in location_text for keyword in self.location_keywords):
                     self.status_queue.put(f"Pulando vaga. Localização '{location_text}' não corresponde ao filtro.")
                     self._report_skip(report_id, f"localizacao fora do filtro: {location_text}")
@@ -929,7 +1047,7 @@ class JobSearchPage(BasePage):
                     self.status_queue.put("O cartão da vaga mudou durante a análise; pulando este item.")
                     self._report_skip(report_id, "cartao mudou durante a avaliacao de relevancia")
                     continue
-                location_text = job.find_element(*self.JOB_LOCATION_TEXT).text
+                location_text = self._card_location(job)
 
                 self.status_queue.put(f"Localização OK: '{location_text}'.")
 
@@ -943,8 +1061,10 @@ class JobSearchPage(BasePage):
                         results_url = self.driver.current_url
                         self.status_queue.put("VAGA NORMAL: Clicando no cartão para abrir os detalhes da vaga...")
                         job_title = self._job_title(job)
-                        self._click_job_card(job_id, i)
-                        details_panel = self._wait_for_job_details(job)
+                        details_panel = self._open_job(
+                            job_id, i,
+                            lambda: self._wait_for_job_details(job, job_id=job_id, expected_title=job_title),
+                        )
                         closed_notice = self._closed_notice_in_details(job_title)
                         if closed_notice:
                             self._skip_closed_job(report_id, closed_notice)
@@ -954,7 +1074,8 @@ class JobSearchPage(BasePage):
                         self.report_store.add_event(report_id, "detalhes_da_vaga_abertos")
                         self._check_control_signals()
                         details_button = WebDriverWait(self.driver, 5, poll_frequency=0.2).until(
-                            lambda _: next((button for button in details_panel.find_elements(*self.EXTERNAL_APPLY_BUTTON_ID)
+                            lambda _: self._new_details_control(job_id, easy_apply=False)[1]
+                            or next((button for button in details_panel.find_elements(*self.EXTERNAL_APPLY_BUTTON_ID)
                                             if button.is_displayed() and button.is_enabled()), False)
                         )
 
@@ -1055,12 +1176,20 @@ class JobSearchPage(BasePage):
             if next_button.get_attribute("disabled"):
                 self.status_queue.put("Botão 'Avançar' desabilitado. Fim da paginação.")
                 return False
-            first_job_on_current_page = self._find_element(self.JOB_LIST_ITEM)
+            first_job_id = self._card_job_id(self._find_element(self.JOB_LIST_ITEM))
             self.status_queue.put("Clicando em 'Avançar'...")
             self.driver.execute_script("arguments[0].click();", next_button)
             self.status_queue.put("Aguardando nova página carregar...")
-            self.wait.until(EC.staleness_of(first_job_on_current_page))
-            self.wait.until(EC.visibility_of_element_located(self.JOB_LIST_ITEM))
+
+            def page_changed(driver):
+                # The new layout may reuse elements, so compare IDs instead of staleness.
+                try:
+                    cards = driver.find_elements(*self.JOB_LIST_ITEM)
+                    return bool(cards) and self._card_job_id(cards[0]) not in ("", first_job_id)
+                except StaleElementReferenceException:
+                    return False
+
+            self.wait.until(page_changed)
             self.status_queue.put("Nova página carregada.")
             return True
         except (TimeoutException, NoSuchElementException):
