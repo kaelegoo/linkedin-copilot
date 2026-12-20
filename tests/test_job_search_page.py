@@ -137,6 +137,9 @@ class ExternalJobDetailsTests(unittest.TestCase):
         page.driver = Driver()
         page.driver.switch_to = FocusGuard()
         self.assertEqual(page._find_external_destination("main", "main", timeout=0.1), "apply")
+        page.driver.window_handles = ["main", "apply", "gemini"]
+        self.assertEqual(
+            page._find_external_destination("main", "main", timeout=0.1, tabs_before=["main", "gemini"]), "apply")
 
     def test_card_click_falls_back_when_a_fixed_bar_covers_it(self):
         page = JobSearchPage.__new__(JobSearchPage)

@@ -685,14 +685,14 @@ class JobSearchPage(BasePage):
         if getattr(self, "stop_event", None) is not None and self.stop_event.is_set():
             raise InterruptedError("Sinal de parada recebido.")
 
-    def _find_external_destination(self, main_window: str, job_window: str, timeout: int = 8):
+    def _find_external_destination(self, main_window: str, job_window: str, timeout: int = 8, tabs_before=()):
         """Encontra a aba do empregador aberta pelo botão externo do LinkedIn."""
         deadline = time.time() + timeout
         while time.time() < deadline:
             if getattr(self, "stop_event", None) is not None and self.stop_event.is_set():
                 raise InterruptedError("Sinal de parada recebido.")
             handles = self.driver.window_handles
-            destination_tabs = [handle for handle in handles if handle not in (main_window, job_window)]
+            destination_tabs = [handle for handle in handles if handle not in (main_window, job_window, *tabs_before)]
             if destination_tabs:
                 return destination_tabs[-1]
             if job_window in handles:
@@ -1064,6 +1064,7 @@ class JobSearchPage(BasePage):
             job = None
             report_id = None
             external_window = main_window
+            tabs_before = []
             try:
                 all_jobs = self.driver.find_elements(*self.JOB_LIST_ITEM)
                 if i >= len(all_jobs): break
@@ -1144,6 +1145,7 @@ class JobSearchPage(BasePage):
 
                         self._check_control_signals()
                         self.status_queue.put("Painel da vaga aberto. Clicando em 'Candidatar-se'...")
+                        tabs_before = self.driver.window_handles
                         self._click_external_apply_button(details_button)
                         self.report_store.add_event(report_id, "botao_candidatar_se_externo_clicado")
                         self._check_control_signals()
@@ -1156,7 +1158,8 @@ class JobSearchPage(BasePage):
                                 self._check_control_signals()
                                 self.status_queue.put("Modal de compartilhamento de perfil encontrado. Botão 'Continuar' clicado.")
                                 break
-                        destination_window = self._find_external_destination(main_window, external_window)
+                        destination_window = self._find_external_destination(
+                            main_window, external_window, tabs_before=tabs_before)
                         if destination_window:
                             self.status_queue.put("Link de candidatura aberto em outra guia. Você pode continuar usando o navegador.")
                             self._read_external_posting(destination_window, report_id)
@@ -1204,7 +1207,7 @@ class JobSearchPage(BasePage):
                             self.status_queue.put("AVISO: Contexto HTML desta falha não pôde ser salvo.")
                         try:
                             handles = self.driver.window_handles
-                            other_open_windows = [handle for handle in handles if handle != main_window]
+                            other_open_windows = [handle for handle in handles if handle != main_window and handle not in tabs_before]
                             if other_open_windows:
                                 self.pause_event.set()
                                 self.status_queue.put("Outras janelas continuam abertas; mantendo o foco atual do navegador.")

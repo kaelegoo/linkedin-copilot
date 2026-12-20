@@ -2,6 +2,7 @@
 import json
 import time
 from urllib.error import URLError
+from urllib.parse import urlsplit
 from urllib.request import urlopen
 
 from selenium import webdriver
@@ -42,6 +43,22 @@ def _wait_for_debug_page(timeout: float = 20.0, stop_event=None):
         "Mantenha uma guia do Chrome aberta e tente novamente."
     )
 
+
+def _linkedin_handles(targets, handles) -> list:
+    """Handles of real LinkedIn tabs, most recent first.
+
+    window_handles also lists browser panels, which are not "page" targets. Depending
+    on the version, a handle is the target id with or without the CDwindow- prefix.
+    """
+    by_target = {handle.removeprefix("CDwindow-"): handle for handle in handles}
+    found = []
+    for target in targets:
+        host = urlsplit(target.get("url") or "").hostname or ""
+        if (host == "linkedin.com" or host.endswith(".linkedin.com")) and target.get("id") in by_target:
+            found.append(by_target[target["id"]])
+    return found
+
+
 def create_driver(stop_event=None) -> webdriver.Chrome:
     """Attach Selenium to a ready Chrome debugging target and select a live tab."""
     targets = _wait_for_debug_page(stop_event=stop_event)
@@ -51,16 +68,19 @@ def create_driver(stop_event=None) -> webdriver.Chrome:
     driver = webdriver.Chrome(options=chrome_options)
     try:
         handles = driver.window_handles
-        target_ids = [target.get("id") for target in targets]
-        ordered_handles = [f"CDwindow-{target_id}" for target_id in target_ids]
-        ordered_handles.extend(handle for handle in handles if handle not in ordered_handles)
-
-        for handle in ordered_handles:
-            if handle not in handles:
-                continue
+        for handle in _linkedin_handles(targets, handles):
             try:
                 driver.switch_to.window(handle)
                 _ = driver.current_url
+                return driver
+            except (NoSuchWindowException, WebDriverException):
+                continue
+
+        # Never take over another site's tab or a browser panel, such as Gemini's.
+        for handle in handles:
+            try:
+                driver.switch_to.window(handle)
+                driver.switch_to.new_window("tab")
                 return driver
             except (NoSuchWindowException, WebDriverException):
                 continue
