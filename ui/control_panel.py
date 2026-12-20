@@ -412,7 +412,15 @@ class ControlPanelApp(tk.Tk):
         add_frame.pack(fill=tk.X, padx=12, pady=(0, 6))
         new_terms_entry = tk.Entry(add_frame)
         new_terms_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        new_terms_entry.insert(0, "Digite cargos separados por vírgula")
+        placeholder = "Digite cargos separados por vírgula"
+        new_terms_entry.insert(0, placeholder)
+
+        def clear_placeholder(_event=None):
+            if new_terms_entry.get() == placeholder:
+                new_terms_entry.delete(0, tk.END)
+
+        for event in ("<FocusIn>", "<Button-1>", "<Key>"):
+            new_terms_entry.bind(event, clear_placeholder)
 
         list_frame = tk.Frame(dialog)
         list_frame.pack(fill=tk.BOTH, expand=True, padx=12, pady=6)
@@ -423,7 +431,6 @@ class ControlPanelApp(tk.Tk):
         scrollbar.config(command=listbox.yview)
 
         terms = list(dict.fromkeys((*DEFAULT_EXCLUDED_ROLE_TERMS, *self.excluded_role_terms)))
-        known_terms = {term.casefold() for term in terms}
         selected = set(self.excluded_role_terms)
         for index, term in enumerate(terms):
             listbox.insert(tk.END, term)
@@ -431,21 +438,19 @@ class ControlPanelApp(tk.Tk):
                 listbox.selection_set(index)
 
         def add_terms():
-            raw_value = new_terms_entry.get().strip()
-            if raw_value == "Digite cargos separados por vírgula":
-                return
-            added_indices = []
-            for candidate in raw_value.split(","):
+            clear_placeholder()
+            positions = {term.casefold(): index for index, term in enumerate(terms)}
+            for candidate in new_terms_entry.get().split(","):
                 term = candidate.strip()
-                key = term.casefold()
-                if not term or key in known_terms:
+                if not term:
                     continue
-                known_terms.add(key)
-                terms.append(term)
-                listbox.insert(tk.END, term)
-                added_indices.append(len(terms) - 1)
-            for index in added_indices:
-                listbox.selection_set(index)
+                key = term.casefold()
+                if key not in positions:
+                    positions[key] = len(terms)
+                    terms.append(term)
+                    listbox.insert(tk.END, term)
+                listbox.selection_set(positions[key])
+                listbox.see(positions[key])
             new_terms_entry.delete(0, tk.END)
 
         tk.Button(add_frame, text="Adicionar", command=add_terms).pack(side=tk.LEFT, padx=(6, 0))
@@ -457,6 +462,7 @@ class ControlPanelApp(tk.Tk):
         tk.Button(actions, text="Limpar", command=lambda: listbox.selection_clear(0, tk.END)).pack(side=tk.LEFT, padx=6)
 
         def apply_selection():
+            add_terms()  # Include what was typed but not added yet.
             selected_terms = tuple(terms[index] for index in listbox.curselection())
             try:
                 config.DATA_DIR.mkdir(parents=True, exist_ok=True)
