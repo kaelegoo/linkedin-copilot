@@ -69,7 +69,9 @@ class ControlPanelApp(tk.Tk):
         
         # Variáveis da interface
         self.application_mode_var = tk.StringVar(value="Todos")
-        self.work_type_var = tk.StringVar(value="Todas")
+        self.work_type_vars = {
+            name: tk.BooleanVar(value=False) for name in ("Presencial", "Híbrida", "Remota")
+        }
         self.keywords_var = tk.StringVar(value=config.PALAVRAS_CHAVE)
         self.location_var = tk.StringVar(value=config.LOCALIZACAO)
         from services.ai_service import DEFAULT_EXCLUDED_ROLE_TERMS
@@ -118,14 +120,14 @@ class ControlPanelApp(tk.Tk):
 
         # Modalidade de trabalho
         tk.Label(settings_frame, text="Modalidade da vaga:").grid(row=3, column=0, sticky='w', pady=2)
-        self.work_type_combo = ttk.Combobox(
-            settings_frame,
-            textvariable=self.work_type_var,
-            values=("Todas", "Presencial", "Híbrida", "Remota"),
-            state="readonly",
-            width=47,
-        )
-        self.work_type_combo.grid(row=3, column=1, sticky='w', pady=2, padx=5)
+        work_type_frame = tk.Frame(settings_frame)
+        work_type_frame.grid(row=3, column=1, sticky='w', pady=2)
+        self.work_type_checks = []
+        for name, variable in self.work_type_vars.items():
+            check = tk.Checkbutton(work_type_frame, text=name, variable=variable)
+            check.pack(side=tk.LEFT)
+            self.work_type_checks.append(check)
+        tk.Label(work_type_frame, text="(nenhuma marcada = todas)", fg="gray").pack(side=tk.LEFT, padx=5)
 
         # Tipo de candidatura
         tk.Label(settings_frame, text="Tipo de candidatura:").grid(row=4, column=0, sticky='w', pady=2)
@@ -463,7 +465,8 @@ class ControlPanelApp(tk.Tk):
         # Desabilita botões e campos de texto
         self.start_button.config(state=tk.DISABLED)
         self.application_mode_combo.config(state=tk.DISABLED)
-        self.work_type_combo.config(state=tk.DISABLED)
+        for check in self.work_type_checks:
+            check.config(state=tk.DISABLED)
         self.entry_keywords.config(state=tk.DISABLED)
         self.entry_location.config(state=tk.DISABLED)
         self.excluded_terms_button.config(state=tk.DISABLED)
@@ -488,7 +491,7 @@ class ControlPanelApp(tk.Tk):
         }[self.application_mode_var.get()]
         keywords = self.keywords_var.get()
         location = self.location_var.get()
-        work_type = self.work_type_var.get()
+        work_type = ", ".join(name for name, chosen in self.work_type_vars.items() if chosen.get()) or "Todas"
         excluded_role_terms = self.excluded_role_terms
 
         self.bot_thread = threading.Thread(
@@ -646,7 +649,8 @@ class ControlPanelApp(tk.Tk):
     def reset_ui(self):
         self.start_button.config(state=tk.NORMAL)
         self.application_mode_combo.config(state="readonly")
-        self.work_type_combo.config(state="readonly")
+        for check in self.work_type_checks:
+            check.config(state=tk.NORMAL)
         self.entry_keywords.config(state=tk.NORMAL)
         self.entry_location.config(state=tk.NORMAL)
         self.excluded_terms_button.config(state=tk.NORMAL)

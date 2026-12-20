@@ -505,9 +505,19 @@ class JobSearchPage(BasePage):
             self._report_outcome(report_id, "relevancia_indeterminada", reason)
         return False
 
+    WORK_TYPE_PARAMS = {"Presencial": "1", "Remota": "2", "Híbrida": "3"}
+
+    @classmethod
+    def _parse_work_types(cls, value) -> list:
+        """Read "Presencial, Híbrida"; an empty list means every work type."""
+        names = {name.strip() for name in value.split(",")} if isinstance(value, str) else set()
+        chosen = [name for name in cls.WORK_TYPE_PARAMS if name in names]
+        return [] if "Todas" in names or len(chosen) == len(cls.WORK_TYPE_PARAMS) else chosen
+
     def _matches_work_type(self, location_text: str) -> bool:
         """Confere a modalidade exibida no card da vaga."""
-        if self.work_type == "Todas":
+        chosen = self._parse_work_types(self.work_type)
+        if not chosen:
             return True
 
         normalized_text = unicodedata.normalize("NFKD", location_text).encode("ascii", "ignore").decode().lower()
@@ -516,7 +526,7 @@ class JobSearchPage(BasePage):
             "Híbrida": ("hibrid", "hybrid"),
             "Remota": ("remot", "remote"),
         }
-        return any(marker in normalized_text for marker in markers.get(self.work_type, ()))
+        return any(marker in normalized_text for name in chosen for marker in markers[name])
 
     @staticmethod
     def _states_work_type(text: str) -> bool:
@@ -753,10 +763,8 @@ class JobSearchPage(BasePage):
     def search_jobs(self, keywords: str, location: str, base_url: str, easy_apply_mode: bool = True, work_type: str = "Todas", application_mode: str = ""):
         """Navega para a URL de busca, aplicando o filtro de candidatura simplificada se ativo."""
         mode_text = "Simplificada" if easy_apply_mode else "Normal"
-        work_type = work_type.strip() if isinstance(work_type, str) else "Todas"
-        work_type_params = {"Presencial": "1", "Remota": "2", "Híbrida": "3"}
-        work_type_param = work_type_params.get(work_type)
-        self.work_type = work_type if work_type in work_type_params else "Todas"
+        work_types = self._parse_work_types(work_type)
+        self.work_type = ", ".join(work_types) or "Todas"
         self.location_keywords = [
             term.strip().lower()
             for term in location.split(",")
@@ -766,7 +774,7 @@ class JobSearchPage(BasePage):
         self.report_store.configure_search(
             palavras_chave=keywords,
             localizacao=location,
-            modalidade=work_type,
+            modalidade=self.work_type,
             modo_candidatura=application_mode,
             filtro_candidatura_simplificada=easy_apply_mode,
             url_busca_base=sanitize_url(base_url),
@@ -778,8 +786,8 @@ class JobSearchPage(BasePage):
         }
         if easy_apply_mode:
             query_params["f_AL"] = "true"
-        if work_type_param:
-            query_params["f_WT"] = work_type_param
+        if work_types:
+            query_params["f_WT"] = ",".join(self.WORK_TYPE_PARAMS[name] for name in work_types)
         base_url_parts = urlsplit(base_url)
         base_query = [
             (key, value)

@@ -52,7 +52,7 @@ Ao iniciar, o aplicativo verifica a porta de depuração `9222`. Se necessário,
 Na interface:
 
 1. Informe o cargo ou as palavras-chave e a localização da busca.
-2. Escolha a modalidade e o tipo de candidatura.
+2. Marque uma ou mais modalidades (nenhuma marcada busca todas) e escolha o tipo de candidatura.
 3. Em **Selecionar termos...**, marque cargos que não devem ser considerados e, se necessário, adicione termos separados por vírgulas. Clique em **Aplicar** para salvar a seleção.
 4. Clique em **Iniciar**. Use **Pausar**, **Continuar** ou **Parar** para controlar o processo.
 
