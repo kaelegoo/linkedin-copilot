@@ -1332,16 +1332,29 @@ class ApplicationModal(BasePage):
         self.status_queue.put("Candidatura enviada com sucesso!")
         return "SUCCESS"
 
+    def _new_form_is_drawn(self, signals: dict) -> bool:
+        """The new form appears in pieces; its progress button is the last one to arrive."""
+        modal = self._active_modal()
+        if modal is None or not self._is_new_dialog(modal):
+            return True
+        progress = {"avancar", "next", "continuar", "avaliar", "revisar", "review", "enviar candidatura", "submit application"}
+        return any(self._screen_key(label) in progress for label in signals["botoes"])
+
     def _wait_for_known_screen(self, timeout: float):
-        """The form is drawn some seconds after the click; return its title, signals and state."""
+        """Return title, signals and state once the step is fully drawn and stopped changing."""
         deadline = time.monotonic() + timeout
+        previous = None
         while True:
             self._check_control_signals()
             title = self._get_current_screen_title()
             signals = self._collect_screen_signals()
             state = self._classify_screen(title, signals)
-            if state != "unknown" or time.monotonic() >= deadline:
+            current = (title, signals)
+            if state != "unknown" and current == previous and self._new_form_is_drawn(signals):
                 return title, signals, state
+            if time.monotonic() >= deadline:
+                return title, signals, state
+            previous = current
             self.stop_event.wait(timeout=0.3)
 
     def process_application(self, curriculum_path: str) -> str:
@@ -1362,7 +1375,7 @@ class ApplicationModal(BasePage):
                 self._dismiss_application_sent_modal()
                 return "SUCCESS"
 
-            current_title, signals, state = self._wait_for_known_screen(config.DEFAULT_WAIT_SECONDS if step == 1 else 3)
+            current_title, signals, state = self._wait_for_known_screen(config.DEFAULT_WAIT_SECONDS)
             self.status_queue.put(f"[Etapa {step}] Tela: '{current_title}' (estado: {state})")
             if self.report_store:
                 self.report_store.add_event(self.job_report_id, "tela_detectada", {

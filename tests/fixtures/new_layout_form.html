@@ -23,6 +23,11 @@ const steps = [[phone, 'Avançar'], [resume('checked'), 'Avançar'], ['<p>Educat
 const single = [[phone + resume('') + radio + years, 'Enviar candidatura']];
 let flow = steps;
 function show(i) {
+  if (window.inPieces && i < flow.length && !show.drawing) {
+    // Resume list first, the rest and the button later, as LinkedIn does.
+    show.drawing = true; page.textContent = ''; nav.innerHTML = ''; body.innerHTML = resume('checked').replace('<p>Currículo*</p>', '');
+    setTimeout(() => { show(i); show.drawing = false; }, 1500); return;
+  }
   if (i >= flow.length) { window.sent = [...sheet.querySelectorAll('input')].map(x => x.checked || x.value); sheet.close(); if (window.statusOnly) state.textContent = 'Candidatura enviada'; else done.show(); return; }
   page.textContent = `${i + 1} de ${flow.length} páginas`; body.innerHTML = flow[i][0];
   nav.innerHTML = `<button type="button">${flow[i][1]}</button>`;

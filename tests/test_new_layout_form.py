@@ -55,6 +55,15 @@ class NewLayoutFormTests(unittest.TestCase):
         self.assertEqual(self.modal.process_application(""), "SUCCESS", list(self.status.queue))
         self._assert_sent()
 
+    def test_waits_for_a_form_that_is_drawn_in_pieces(self):
+        for flow in ("single", "steps"):
+            with self.subTest(flow=flow):
+                self.driver.get(FIXTURE)
+                self.asked.clear()
+                self.driver.execute_script(f"window.inPieces = true; start({flow}, 0)")
+                self.assertEqual(self.modal.process_application(""), "SUCCESS", list(self.status.queue))
+                self._assert_sent()
+
     def test_status_on_the_vacancy_page_also_confirms_the_submission(self):
         self.driver.execute_script("window.statusOnly = true; start(single, 0)")
         self.assertEqual(self.modal.process_application(""), "SUCCESS", list(self.status.queue))
