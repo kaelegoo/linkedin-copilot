@@ -73,8 +73,9 @@ class ControlPanelApp(tk.Tk):
         self.work_type_vars = {
             name: tk.BooleanVar(value=name in saved_work_types) for name in ("Presencial", "Híbrida", "Remota")
         }
-        self.keywords_var = tk.StringVar(value=config.PALAVRAS_CHAVE)
-        self.location_var = tk.StringVar(value=config.LOCALIZACAO)
+        keywords, location = self._load_search_text()
+        self.keywords_var = tk.StringVar(value=keywords)
+        self.location_var = tk.StringVar(value=location)
         from services.ai_service import DEFAULT_EXCLUDED_ROLE_TERMS
         self.excluded_role_terms = tuple(
             config.AI_EXCLUDED_ROLE_TERMS
@@ -109,6 +110,29 @@ class ControlPanelApp(tk.Tk):
             config.WORK_TYPES_FILE.write_text(json.dumps(chosen, ensure_ascii=False), encoding="utf-8")
         except OSError as error:
             self.update_log_visual(f"AVISO: modalidades não salvas para a próxima vez: {sanitize_text(error)}")
+
+    @staticmethod
+    def _load_search_text() -> tuple:
+        """Last keywords and location used; a missing or empty one comes from .env."""
+        try:
+            saved = json.loads(config.SEARCH_TEXT_FILE.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            saved = {}
+        if not isinstance(saved, dict):
+            saved = {}
+        return tuple(
+            value if isinstance(value, str) and value.strip() else default
+            for value, default in (
+                (saved.get("cargo"), config.PALAVRAS_CHAVE), (saved.get("localizacao"), config.LOCALIZACAO),
+            )
+        )
+
+    def _save_search_text(self):
+        values = {"cargo": self.keywords_var.get().strip(), "localizacao": self.location_var.get().strip()}
+        try:
+            config.SEARCH_TEXT_FILE.write_text(json.dumps(values, ensure_ascii=False), encoding="utf-8")
+        except OSError as error:
+            self.update_log_visual(f"AVISO: cargo e localização não salvos para a próxima vez: {sanitize_text(error)}")
 
     def _create_widgets(self):
         # Frame de Configurações
@@ -481,6 +505,7 @@ class ControlPanelApp(tk.Tk):
                 return False
 
     def start_bot(self):
+        self._save_search_text()
         # Desabilita botões e campos de texto
         self.start_button.config(state=tk.DISABLED)
         self.application_mode_combo.config(state=tk.DISABLED)
@@ -683,9 +708,11 @@ class ControlPanelApp(tk.Tk):
                 logging.warning("Aplicação encerrada com o robô em execução.")
                 self.stop_event.set()
                 self.pause_event.set()
+                self._save_search_text()
                 self.destroy()
         else:
             logging.info("Aplicação encerrada.")
+            self._save_search_text()
             self.destroy()
 
 if __name__ == "__main__":
