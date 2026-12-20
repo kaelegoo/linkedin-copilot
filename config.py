@@ -80,6 +80,7 @@ URL_BASE_VAGAS = "https://www.linkedin.com/jobs/search/"
 URL_FEED = "https://www.linkedin.com/feed/"
 
 ANSWERS_FILE = str(DATA_DIR / "answers.json")
+CONFIRMED_ANSWERS_FILE = str(DATA_DIR / "answers_confirmed.json")
 SESSION_FILE = str(DATA_DIR / "linkedin_session.json")
 APPLIED_JOBS_FILE = str(DATA_DIR / "applied_jobs.json")
 LOG_FILE = str(LOG_DIR / "bot_execution.log")

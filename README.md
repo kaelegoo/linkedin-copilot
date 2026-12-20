@@ -100,6 +100,12 @@ A relevância compara a função principal do cargo com as palavras-chave e apli
 
 Se o servidor de IA não responder, a relevância é decidida por uma análise local que compara a área profissional do cargo com a do alvo. Cargos que misturam áreas ou não deixam a área clara continuam sendo pulados. Após uma falha de conexão, o robô espera 60 segundos antes de tentar a IA de novo. Nas perguntas do formulário, sem IA ele usa respostas salvas e fatos explícitos do perfil; o restante é perguntado a você.
 
+### Memória de respostas
+
+O robô aprende com o que você responde. Uma pergunta confirmada é respondida sozinha quando aparecer de novo com o mesmo texto. Se a pergunta for parecida, a resposta anterior aparece como sugestão para você confirmar ou corrigir. Perguntas que dependem da vaga, como salário, sempre pedem confirmação. Respostas sobre documentos, senhas e data de nascimento não são guardadas.
+
+Em **Respostas salvas**, você pode buscar, confirmar, editar e apagar. Os dados ficam em `answers.json` e `answers_confirmed.json`, na pasta de dados, sem criptografia; na primeira alteração é criada a cópia `answers.json.bak`.
+
 ## Diagnóstico
 
 - **Chrome não encontrado:** confira `CHROME_EXECUTABLE_PATH`.

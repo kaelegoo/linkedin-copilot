@@ -1,6 +1,6 @@
 # main_tkinter.py
 import tkinter as tk
-from tkinter import scrolledtext, messagebox, simpledialog, ttk
+from tkinter import scrolledtext, messagebox, ttk
 import os
 import threading
 import queue
@@ -14,6 +14,7 @@ from browser.driver_factory import create_driver
 from bot.linkedin_bot import LinkedinBot
 from services.ai_service import AIService
 import config
+from ui.answers_window import AnswerDialog, AnswersWindow
 from utils.job_posting import format_salary
 from utils.privacy import sanitize_text
 
@@ -168,6 +169,7 @@ class ControlPanelApp(tk.Tk):
         reports_frame = tk.Frame(self)
         reports_frame.pack(fill=tk.X, padx=10, pady=(0, 4))
         ttk.Button(reports_frame, text="Visualizar relatórios de vagas", command=self.open_reports_window).pack(side=tk.RIGHT)
+        ttk.Button(reports_frame, text="Respostas salvas", command=self.open_answers_window).pack(side=tk.RIGHT, padx=6)
 
         # Terminal Visual (Log)
         self.log_text = scrolledtext.ScrolledText(self, wrap=tk.WORD, state=tk.DISABLED, bg="black", fg="#00FF00", font=("Consolas", 9))
@@ -175,6 +177,14 @@ class ControlPanelApp(tk.Tk):
         self.log_text.tag_configure("warning", foreground="#ffd166")
         self.log_text.tag_configure("success", foreground="#7bed9f")
         self.log_text.pack(pady=10, padx=10, expand=True, fill=tk.BOTH)
+
+    def open_answers_window(self):
+        existing = getattr(self, "_answers_window", None)
+        if existing is not None and existing.winfo_exists():
+            existing.deiconify()
+            existing.lift()
+            return
+        self._answers_window = AnswersWindow(self)
 
     def open_reports_window(self):
         """Open the local report browser without blocking the bot or this panel."""
@@ -579,7 +589,10 @@ class ControlPanelApp(tk.Tk):
                 
                 self.pause_button.config(state=tk.DISABLED)
                 self.resume_button.config(state=tk.DISABLED)
-                answer = simpledialog.askstring("Pergunta do Recrutador", f"A automação encontrou uma pergunta que não sabe responder:\n\n'{question}'\n\nForneça sua resposta abaixo:")
+                answer = AnswerDialog(
+                    self, question, getattr(message, "options", ()), getattr(message, "suggestion", ""),
+                    getattr(message, "origin", ""), getattr(message, "notice", ""),
+                ).ask()
                 
                 self.answer_queue.put(answer)
                 if answer:

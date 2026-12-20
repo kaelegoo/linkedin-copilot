@@ -18,6 +18,7 @@ from selenium.common.exceptions import (
     NoSuchElementException,
     StaleElementReferenceException,
 )
+from services import answer_memory
 from services.ai_service import AIService
 import config
 from utils.debug_artifacts import save_failure_context
@@ -97,6 +98,7 @@ class ApplicationModal(BasePage):
     # Reporting is optional; the modal also works without a report store.
     report_store = None
     job_report_id = None
+    confirmed_questions = frozenset()
 
     ALLOWED_TRANSITIONS = {
         "contact": {"resume", "optional", "questions", "work_experience", "review"},
@@ -152,24 +154,68 @@ class ApplicationModal(BasePage):
             })
 
     def _load_answers(self) -> dict:
-        """Carrega o arquivo de respostas conhecidas."""
-        if os.path.exists(config.ANSWERS_FILE):
-            try:
-                with open(config.ANSWERS_FILE, 'r', encoding='utf-8') as f:
-                    return json.load(f)
-            except (json.JSONDecodeError, IOError): return {}
-        return {}
-
-    def _save_answers(self):
-        """Salva o dicionário de respostas no arquivo JSON."""
+        """Load the saved answers and which of them the user has confirmed."""
         try:
-            config.ensure_runtime_dirs()
-            with open(config.ANSWERS_FILE, 'w', encoding='utf-8') as f:
-                json.dump(self.answers, f, indent=4, ensure_ascii=False)
-            if os.name != "nt":
-                os.chmod(config.ANSWERS_FILE, 0o600)
-        except IOError as e:
-            self.status_queue.put(f"ERRO: Não foi possível salvar o arquivo de respostas: {sanitize_text(e)}")
+            answers, self.confirmed_questions = answer_memory.load()
+            return answers
+        except answer_memory.AnswerFileError as error:
+            self.status_queue.put(f"AVISO: respostas salvas indisponiveis: {sanitize_text(error)}.")
+            return {}
+
+    def _remember_answers(self, learned: list):
+        for question, answer in learned:
+            try:
+                self.answers, self.confirmed_questions = answer_memory.remember(question, answer)
+            except (answer_memory.AnswerFileError, OSError) as error:
+                self.status_queue.put(f"ERRO: Não foi possível salvar a resposta: {sanitize_text(error)}")
+                return
+
+    def _usable_saved_answer(self, question: str, answer: str, options: list, field_type: str) -> str:
+        """Return the saved answer in the form this field accepts, or an empty string."""
+        answer = (answer or "").strip()
+        if not answer or answer_memory.question_key(answer) == answer_memory.question_key(question):
+            return ""
+        if options:
+            return self._match_option(answer, options)
+        if field_type == "numeric" and not re.fullmatch(r"\d+(?:[.,]\d+)?", answer):
+            return ""
+        return answer
+
+    def _suggest_from_memory(self, question: str, options: list, field_type: str) -> tuple:
+        """Return (suggestion, explanation) from the same or a similar saved question."""
+        exact = self._usable_saved_answer(question, self._cached_answer_for_question(question), options, field_type)
+        if exact:
+            return exact, "Você já respondeu esta pergunta assim. Confirme ou corrija."
+        for saved_question, saved_answer in answer_memory.similar_answers(question, self.answers):
+            usable = self._usable_saved_answer(question, saved_answer, options, field_type)
+            if usable:
+                shown = self._clean_question_text(saved_question)
+                return usable, f"Sugestão de uma pergunta parecida: \"{shown}\""
+        return "", ""
+
+    def _ask_user(self, question: str, options: list, field_type: str, suggestion: str = "", origin: str = "") -> str:
+        """Ask until the answer fits the field; an empty string means it never did."""
+        notice = ""
+        for _ in range(3):
+            self.status_queue.put(answer_memory.InputRequest(question, options, field_type, suggestion, origin, notice))
+            answer = self._get_user_answer()
+            if answer is None or answer.strip().lower() == "pular":
+                self._report_qa(question, options, field_type, source="manual", applied=False, outcome="usuario_cancelou")
+                raise InterruptedError("Candidatura cancelada pelo usuário.")
+            answer = answer.strip()
+            if options:
+                notice = "Escolha exatamente uma das opções disponíveis."
+                valid = self._match_option(answer, options)
+            elif field_type == "numeric":
+                notice = "Este campo aceita somente número, sem texto."
+                valid = answer if re.fullmatch(r"\d+(?:[.,]\d+)?", answer) else ""
+            else:
+                notice = "Digite uma resposta."
+                valid = answer
+            if valid:
+                return valid
+            self.status_queue.put(notice)
+        return ""
 
     def _normalize_question(self, text: str) -> str:
         """Canonicalize repeated labels and an optional leading "voce"."""
@@ -208,11 +254,11 @@ class ApplicationModal(BasePage):
         return "\n".join(lines)
 
     def _cached_answer_for_question(self, question: str) -> str:
-        normalized = self._normalize_question(question)
+        normalized = answer_memory.question_key(question)
         matches = [
             str(answer).strip()
             for saved_question, answer in self.answers.items()
-            if self._normalize_question(saved_question) == normalized and str(answer).strip()
+            if answer_memory.question_key(saved_question) == normalized and str(answer).strip()
         ]
         if not matches or len({self._screen_key(answer) for answer in matches}) > 1:
             return ""
@@ -882,6 +928,16 @@ class ApplicationModal(BasePage):
         return False
 
     def _handle_questions_screen(self):
+        """Answer the visible questions and learn the user's answers unless the form rejects them."""
+        learned = []
+        self._form_rejected = False
+        try:
+            return self._answer_visible_questions(learned)
+        finally:
+            if learned and not self._form_rejected:
+                self._remember_answers(learned)
+
+    def _answer_visible_questions(self, learned: list):
         """Preenche uma pergunta por vez, verificando a resposta após cada interação."""
         def questions_or_progress_ready(driver):
             return (
@@ -918,14 +974,22 @@ class ApplicationModal(BasePage):
                         "etapa_com_perguntas": len(groups) > 0, "grupos_visiveis": len(groups),
                         "motivo": "nenhuma pergunta pendente" if not groups else "todos os grupos ja respondidos",
                     })
-                self._require_valid_form()
+                try:
+                    self._require_valid_form()
+                except Exception:
+                    self._form_rejected = True
+                    raise
                 return True
 
-            normalized_question = self._normalize_question(question_text)
+            normalized_question = answer_memory.question_key(question_text)
             options = self._get_available_options(pending_group)
             field_type = self._get_question_field_type(pending_group)
             cached_answer = self._cached_answer_for_question(question_text)
-            answer = cached_answer if self._is_valid_cached_answer(question_text, cached_answer, options) else ""
+            answer = self._usable_saved_answer(question_text, cached_answer, options, field_type)
+            needs_confirmation = answer_memory.always_confirm(question_text)
+            # Choices saved earlier keep working; free answers are automatic only once confirmed.
+            if needs_confirmation or not (options or normalized_question in self.confirmed_questions):
+                answer = ""
             truth_answer = self._truth_declaration_answer(question_text, options)
             truth_declaration = truth_answer is not None
             answer_source = "resposta_salva" if answer else ""
@@ -937,43 +1001,29 @@ class ApplicationModal(BasePage):
                 else:
                     self.status_queue.put("Declaração de veracidade identificada, mas não há opção afirmativa reconhecida.")
             answered_by_ai = False
-            if cached_answer and not answer:
+            if cached_answer and options and not answer and not needs_confirmation:
                 self.status_queue.put("Resposta salva ignorada porque não corresponde às opções atuais.")
 
+            suggestion = origin = ""
+            taught = False
             if not answer and not truth_declaration:
-                ai_answer = self._ask_ai(question_text, options, field_type)
-                if options and ai_answer:
-                    answer = self._match_option(ai_answer, options)
-                elif not options:
-                    answer = self._validate_ai_free_text(ai_answer, field_type)
-                answered_by_ai = bool(answer)
-                if answered_by_ai:
-                    answer_source = "ia"
+                suggestion, origin = self._suggest_from_memory(question_text, options, field_type)
+                if not suggestion:
+                    ai_answer = self._ask_ai(question_text, options, field_type)
+                    if options and ai_answer:
+                        answer = self._match_option(ai_answer, options)
+                    elif not options:
+                        answer = self._validate_ai_free_text(ai_answer, field_type)
+                    if answer and needs_confirmation:
+                        suggestion, origin, answer = answer, "Sugestão da IA. Confirme ou corrija.", ""
+                    answered_by_ai = bool(answer)
+                    if answered_by_ai:
+                        answer_source = "ia"
 
             if not answer:
-                self.status_queue.put(f"USER_INPUT_REQUIRED|{question_text}")
-                user_answer = self._get_user_answer()
-                if user_answer is None or user_answer.strip().lower() == "pular":
-                    self._report_qa(question_text, options, field_type, source="manual", applied=False, outcome="usuario_cancelou")
-                    raise InterruptedError("Candidatura cancelada pelo usuário.")
-                answer = self._match_option(user_answer, options) if options else ""
-                if options and not answer:
-                    self.status_queue.put("Resposta precisa corresponder exatamente a uma das opções visíveis.")
-                    self.status_queue.put(f"USER_INPUT_REQUIRED|{question_text}")
-                    user_answer = self._get_user_answer()
-                    if user_answer is None or user_answer.strip().lower() == "pular":
-                        self._report_qa(question_text, options, field_type, source="manual", applied=False, outcome="usuario_cancelou")
-                        raise InterruptedError("Candidatura cancelada pelo usuário.")
-                    answer = self._match_option(user_answer, options)
-                if not options:
-                    # Texto livre pode conter dados pessoais e depende do contexto da vaga;
-                    # nunca o reaproveitamos automaticamente em outra candidatura.
-                    answer = user_answer.strip()
-                    answer_source = "manual"
-                elif answer:
-                    self.answers[normalized_question] = answer
-                    self._save_answers()
-                    answer_source = "manual"
+                answer = self._ask_user(question_text, options, field_type, suggestion, origin)
+                answer_source = "memoria_confirmada" if suggestion and answer == suggestion else "manual"
+                taught = not truth_declaration
 
             if not answer:
                 self._report_qa(question_text, options, field_type, answer, answer_source, False, "sem_resposta_segura")
@@ -987,6 +1037,8 @@ class ApplicationModal(BasePage):
                 self._report_qa(question_text, options, field_type, answer, answer_source, False, "resposta_nao_confirmada_no_campo")
                 raise ValueError("Resposta nao aplicada ou confirmada no campo.")
             self._report_qa(question_text, options, field_type, answer, answer_source, True, "aplicada_e_confirmada")
+            if taught:
+                learned.append((question_text, answer))
             self.status_queue.put(f"Resposta aplicada e conferida para: '{question_text}'.")
             if answered_by_ai:
                 self._pause_after_ai_answer()
