@@ -471,6 +471,31 @@ class ControlPanelApp(tk.Tk):
         tk.Button(actions, text="Selecionar todos", command=lambda: listbox.selection_set(0, tk.END)).pack(side=tk.LEFT)
         tk.Button(actions, text="Limpar", command=lambda: listbox.selection_clear(0, tk.END)).pack(side=tk.LEFT, padx=6)
 
+        # A click also marks or unmarks, so the button names the term it would remove.
+        removable = {"index": None}
+        remove_button = tk.Button(actions, text="Remover termo", state=tk.DISABLED)
+        remove_button.pack(side=tk.LEFT)
+
+        def point_at(index):
+            custom = 0 <= index < len(terms) and terms[index] not in DEFAULT_EXCLUDED_ROLE_TERMS
+            removable["index"] = index if custom else None
+            name = terms[index] if custom else ""
+            remove_button.config(
+                text=f"Remover \"{name if len(name) <= 24 else name[:23] + '…'}\"" if custom else "Remover termo",
+                state=tk.NORMAL if custom else tk.DISABLED,
+            )
+
+        def remove_term():
+            index = removable["index"]
+            if index is not None:
+                del terms[index]
+                listbox.delete(index)
+                point_at(-1)
+
+        remove_button.config(command=remove_term)
+        listbox.bind("<ButtonRelease-1>", lambda event: point_at(listbox.nearest(event.y)))
+        listbox.bind("<KeyRelease>", lambda _event: point_at(listbox.index(tk.ACTIVE)))
+
         def apply_selection():
             add_terms()  # Include what was typed but not added yet.
             selected_terms = tuple(terms[index] for index in listbox.curselection())

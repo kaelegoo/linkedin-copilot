@@ -29,7 +29,7 @@ class ExcludedRolesDialogTests(unittest.TestCase):
             change.start()
             self.addCleanup(change.stop)
 
-    def _apply(self, typed=None, unmark=None):
+    def _apply(self, typed=None, unmark=None, remove=None):
         """Open the dialog, type without pressing Adicionar, press Aplicar and return what was saved."""
         try:
             app = ControlPanelApp()
@@ -45,6 +45,15 @@ class ExcludedRolesDialogTests(unittest.TestCase):
             self.listed = list(listbox.get(0, tk.END))
             if unmark:
                 listbox.selection_clear(self.listed.index(unmark))
+            if remove:
+                listbox.see(self.listed.index(remove))
+                dialog.update()
+                x, y, *_ = listbox.bbox(self.listed.index(remove))
+                button = next(w for w in widgets if isinstance(w, tk.Button) and w["text"] == "Remover termo")
+                listbox.event_generate("<Button-1>", x=x + 2, y=y + 2)
+                listbox.event_generate("<ButtonRelease-1>", x=x + 2, y=y + 2)
+                self.remove_state = str(button["state"])
+                button.invoke()
             if typed is not None:
                 dialog.update()
                 entry.event_generate("<Button-1>", x=2, y=2)
@@ -70,6 +79,20 @@ class ExcludedRolesDialogTests(unittest.TestCase):
         self.assertEqual(self._apply(), ["vendedor"])
         self.assertEqual(self.listed.count("Motorista"), 1)
         self.assertEqual(self._apply("motorista"), ["vendedor", "Motorista"])
+
+    def test_custom_term_can_be_removed(self):
+        self._apply("Motorista, Cozinheiro")
+        self.assertEqual(self._apply(remove="Motorista"), ["vendedor", "Cozinheiro"])
+        self.assertEqual(self.remove_state, "normal")
+        self._apply()
+        self.assertNotIn("Motorista", self.listed)
+        self.assertIn("Cozinheiro", self.listed)
+
+    def test_built_in_term_cannot_be_removed(self):
+        self._apply(remove="sdr")
+        self.assertEqual(self.remove_state, "disabled")
+        self._apply()
+        self.assertIn("sdr", self.listed)
 
 
 if __name__ == "__main__":
