@@ -13,6 +13,7 @@ from pages.login_page import LoginPage
 from pages.job_search_page import JobSearchPage
 import config
 from utils.privacy import sanitize_url, sanitize_text
+from utils.browser_errors import is_browser_closed
 from utils.debug_artifacts import save_failure_context
 from utils.privacy import sanitize_text
 
@@ -150,13 +151,20 @@ class LinkedinBot:
             report_status = "interrompida"
             self.status_queue.put(f"Processo finalizado pelo usuário: {sanitize_text(e)}")
         except Exception as e:
-            report_status = "erro_fatal"
-            self.status_queue.put(f"ERRO FATAL: {sanitize_text(e)}")
-            try:
-                folder = save_failure_context(self.driver, "bot_fatal", e)
-                self.status_queue.put(f"Contexto HTML sanitizado salvo em: {folder}")
-            except Exception:
-                self.status_queue.put("Falha ao salvar contexto da execução.")
+            if is_browser_closed(e):
+                report_status = "interrompida"
+                self.status_queue.put(
+                    "AVISO: o Chrome usado pelo robô foi fechado ou perdeu a conexão, e a busca foi encerrada. "
+                    "Clique em Iniciar para abri-lo de novo; a busca recomeça da primeira vaga."
+                )
+            else:
+                report_status = "erro_fatal"
+                self.status_queue.put(f"ERRO FATAL: {sanitize_text(e)}")
+                try:
+                    folder = save_failure_context(self.driver, "bot_fatal", e)
+                    self.status_queue.put(f"Contexto HTML sanitizado salvo em: {folder}")
+                except Exception:
+                    self.status_queue.put("Falha ao salvar contexto da execução.")
 
         finally:
             try:

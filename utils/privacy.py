@@ -34,8 +34,17 @@ def _mask_phone(match: re.Match) -> str:
     return "[telefone ocultado]"
 
 
+# Selenium appends chromedriver internals that say nothing to the user.
+_DRIVER_NOISE_RE = re.compile(
+    r"\s*\(Session info: [^)]*\)"
+    r"|;?\s*For documentation on this error, please visit: \S+"
+    r"|\s*Stacktrace:\s+(?:chromedriver|GetHandleVerifier|\(No symbol\)|0x|#\d).*"
+)
+
+
 def sanitize_text(value: object, limit: int = 1200) -> str:
     text = str(value or "").replace("\r", " ").replace("\n", " ")
+    text = _DRIVER_NOISE_RE.sub("", text)
     text = _URL_RE.sub(lambda match: sanitize_url(match.group(0)), text)
     text = _EMAIL_RE.sub("[email ocultado]", text)
     text = _PHONE_RE.sub(_mask_phone, text)

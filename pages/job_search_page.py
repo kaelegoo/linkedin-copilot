@@ -15,6 +15,7 @@ from pages.base_page import BasePage
 from pages.application_modal import ApplicationModal
 from services.ai_service import AIService
 from selenium.common.exceptions import ElementClickInterceptedException, TimeoutException, NoSuchElementException, StaleElementReferenceException, WebDriverException
+from utils.browser_errors import BrowserClosedError, is_browser_closed
 from utils.debug_artifacts import save_failure_context
 from utils.job_posting import find_closed_notice, is_expired, normalize_contract_type, parse_job_postings, parse_salary
 from utils.job_reports import JobReportStore
@@ -923,8 +924,10 @@ class JobSearchPage(BasePage):
                     self.driver.execute_script("arguments[0].click();", discard or close)
                     if discard:
                         self.status_queue.put("Candidatura incompleta descartada.")
-            except WebDriverException:
-                pass  # The page is being redrawn; look again.
+            except WebDriverException as error:
+                if is_browser_closed(error):
+                    return
+                # Otherwise the page is being redrawn; look again.
             time.sleep(0.5)
         self.status_queue.put("O formulário não fechou; reabrindo a lista de vagas...")
         try:
@@ -932,6 +935,19 @@ class JobSearchPage(BasePage):
             self.wait.until(EC.visibility_of_element_located(self.JOB_LIST_ITEM))
         except WebDriverException as error:
             self.status_queue.put(f"AVISO: a lista de vagas não voltou: {sanitize_text(error)}")
+
+    def _stop_if_browser_closed(self, error: Exception, report_id: str | None):
+        """Without the browser every other vacancy would fail too, so end the search here."""
+        if not is_browser_closed(error):
+            return
+        if isinstance(error, BrowserClosedError):
+            raise error
+        record = self.report_store.records.get(report_id, {})
+        if record.get("status") == "em_candidatura_externa":
+            title = sanitize_text(record.get("vaga", {}).get("title", ""))
+            self.status_queue.put(f"AVISO: a candidatura externa de '{title}' ficou sem confirmação. Confira no rastreador de vagas do LinkedIn.")
+        self._report_outcome(report_id, "interrompida", "O navegador foi fechado durante esta vaga.")
+        raise BrowserClosedError() from error
 
     def process_easy_apply_jobs(self, curriculum_path: str, defer_normal_jobs: bool = False) -> str:
         """Processa as simplificadas da página; as vagas por link podem ficar para a etapa seguinte."""
@@ -1050,6 +1066,7 @@ class JobSearchPage(BasePage):
                     self.status_queue.put(str(e))
                     break 
                 except Exception as e:
+                    self._stop_if_browser_closed(e, report_id)
                     self._report_outcome(report_id, "interrompida" if self.stop_event.is_set() else "erro", "Parada solicitada durante a vaga." if self.stop_event.is_set() else "Erro ao processar a candidatura simplificada.", str(e))
                     if self.stop_event.is_set():
                         self.status_queue.put("Parada solicitada; interrompendo o processamento de vagas.")
@@ -1070,6 +1087,7 @@ class JobSearchPage(BasePage):
                 self.status_queue.put(f"Item {i+1} não é uma vaga padrão ou está 'stale' ({e.__class__.__name__}). Pulando.")
             
             except Exception as e:
+                self._stop_if_browser_closed(e, report_id)
                 self._report_outcome(report_id, "erro_ao_processar_vaga", "Falha inesperada ao ler ou filtrar esta vaga.", str(e))
                 self.status_queue.put(f"Falha ao processar o cartao da vaga: {sanitize_text(e)}")
 
@@ -1220,6 +1238,7 @@ class JobSearchPage(BasePage):
                         )
                         self.report_store.add_event(report_id, "confirmacao_externa_sim" if confirmed else "aguardando_candidatura_externa_manual")
                     except Exception as e:
+                        self._stop_if_browser_closed(e, report_id)
                         self._report_outcome(
                             report_id,
                             "interrompida" if self.stop_event.is_set() else "erro_candidatura_externa",
@@ -1259,6 +1278,7 @@ class JobSearchPage(BasePage):
                     pass
             
             except Exception as e:
+                self._stop_if_browser_closed(e, report_id)
                 self._report_outcome(report_id, "erro_ao_processar_vaga", "Falha inesperada ao ler ou filtrar esta vaga.", str(e))
                 self.status_queue.put(f"Falha ao processar o cartao da vaga: {sanitize_text(e)}")
 
@@ -1295,5 +1315,6 @@ class JobSearchPage(BasePage):
             self.status_queue.put("Botão 'Avançar' não encontrado. Fim dos resultados.")
             return False
         except Exception as e:
+            self._stop_if_browser_closed(e, None)
             self.status_queue.put(f"Erro ao mudar de página: {sanitize_text(e)}")
             return False
