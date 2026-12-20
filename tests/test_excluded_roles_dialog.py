@@ -22,13 +22,14 @@ class ExcludedRolesDialogTests(unittest.TestCase):
         self.file = Path(folder.name) / "terms.json"
         for name, value in (
             ("DATA_DIR", Path(folder.name)), ("AI_EXCLUDED_ROLE_TERMS_FILE", self.file),
+            ("CUSTOM_ROLE_TERMS_FILE", Path(folder.name) / "custom.json"),
             ("AI_EXCLUDED_ROLE_TERMS", ("vendedor",)),
         ):
             change = patch.object(config, name, value)
             change.start()
             self.addCleanup(change.stop)
 
-    def _apply(self, typed=None):
+    def _apply(self, typed=None, unmark=None):
         """Open the dialog, type without pressing Adicionar, press Aplicar and return what was saved."""
         try:
             app = ControlPanelApp()
@@ -40,6 +41,10 @@ class ExcludedRolesDialogTests(unittest.TestCase):
             dialog = next(child for child in app.winfo_children() if isinstance(child, tk.Toplevel))
             widgets = list(_descendants(dialog))
             entry = next(widget for widget in widgets if isinstance(widget, tk.Entry))
+            listbox = next(widget for widget in widgets if isinstance(widget, tk.Listbox))
+            self.listed = list(listbox.get(0, tk.END))
+            if unmark:
+                listbox.selection_clear(self.listed.index(unmark))
             if typed is not None:
                 dialog.update()
                 entry.event_generate("<Button-1>", x=2, y=2)
@@ -58,6 +63,13 @@ class ExcludedRolesDialogTests(unittest.TestCase):
 
     def test_example_text_is_never_saved(self):
         self.assertEqual(self._apply(), ["vendedor"])
+
+    def test_unmarked_custom_term_stays_in_the_list(self):
+        self._apply("Motorista")
+        self.assertEqual(self._apply(unmark="Motorista"), ["vendedor"])
+        self.assertEqual(self._apply(), ["vendedor"])
+        self.assertEqual(self.listed.count("Motorista"), 1)
+        self.assertEqual(self._apply("motorista"), ["vendedor", "Motorista"])
 
 
 if __name__ == "__main__":

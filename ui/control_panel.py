@@ -394,6 +394,14 @@ class ControlPanelApp(tk.Tk):
         except OSError as error:
             messagebox.showerror("Relatórios", f"Não foi possível abrir a pasta:\n{error}", parent=self)
 
+    @staticmethod
+    def _load_custom_role_terms() -> list:
+        try:
+            saved = json.loads(config.CUSTOM_ROLE_TERMS_FILE.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        return [term for term in saved if isinstance(term, str) and term.strip()] if isinstance(saved, list) else []
+
     def _select_excluded_role_terms(self):
         from services.ai_service import DEFAULT_EXCLUDED_ROLE_TERMS
 
@@ -430,7 +438,9 @@ class ControlPanelApp(tk.Tk):
         listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scrollbar.config(command=listbox.yview)
 
-        terms = list(dict.fromkeys((*DEFAULT_EXCLUDED_ROLE_TERMS, *self.excluded_role_terms)))
+        terms = list(dict.fromkeys(
+            (*DEFAULT_EXCLUDED_ROLE_TERMS, *self._load_custom_role_terms(), *self.excluded_role_terms)
+        ))
         selected = set(self.excluded_role_terms)
         for index, term in enumerate(terms):
             listbox.insert(tk.END, term)
@@ -466,6 +476,11 @@ class ControlPanelApp(tk.Tk):
             selected_terms = tuple(terms[index] for index in listbox.curselection())
             try:
                 config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+                config.CUSTOM_ROLE_TERMS_FILE.write_text(
+                    json.dumps([term for term in terms if term not in DEFAULT_EXCLUDED_ROLE_TERMS],
+                               ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
                 config.AI_EXCLUDED_ROLE_TERMS_FILE.write_text(
                     json.dumps(selected_terms, ensure_ascii=False, indent=2),
                     encoding="utf-8",

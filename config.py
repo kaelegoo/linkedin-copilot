@@ -48,6 +48,8 @@ _AI_EXCLUDED_ROLE_TERMS_ENV = tuple(
     if term.strip()
 )
 AI_EXCLUDED_ROLE_TERMS_FILE = DATA_DIR / "excluded_role_terms.json"
+# Terms added by the user, marked or not; the file above holds only the marked ones.
+CUSTOM_ROLE_TERMS_FILE = DATA_DIR / "custom_role_terms.json"
 if AI_EXCLUDED_ROLE_TERMS_FILE.is_file():
     try:
         _saved_excluded_terms = json.loads(AI_EXCLUDED_ROLE_TERMS_FILE.read_text(encoding="utf-8"))
