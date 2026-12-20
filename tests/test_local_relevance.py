@@ -40,6 +40,16 @@ class LocalRelevanceTests(unittest.TestCase):
             "Especialista de Processos", "Técnico de manutenção e suporte técnico - Relógio de ponto", "",
         ))
 
+    def test_generic_it_target_covers_all_it_areas(self):
+        self.check(True, (
+            "ANALISTA DE SUPORTE – ERP PROTHEUS | MÓDULO RH", "Analista de Business Intelligence (BI) Goiânia (Go)",
+            "Consultor SAP PP QM", "ANALISTA PROJETOS T.I. PLENO I GOIÂNIA/GO", "ANALISTA DE DADOS & ANALYTICS",
+            "Analista de testes (QA) - Júnior/Pleno", "Desenvolvedor Java",
+        ), "Analista de TI")
+        self.check(False, ("Analista de PCM", "Gestor Comercial"), "Analista de TI")
+        self.check(None, ("Vendedor de software ERP", "Analista de RH - sistemas SAP"), "Analista de TI")
+        self.check(True, ("ANALISTA DE SUPORTE – ERP PROTHEUS | MÓDULO RH",))
+
     def test_other_targets(self):
         self.check(True, ("Pessoa Desenvolvedora Python",), "Desenvolvedor, Programador Python")
         self.check(True, ("Professor de Matemática - Ensino Médio",), "Professor de matemática")

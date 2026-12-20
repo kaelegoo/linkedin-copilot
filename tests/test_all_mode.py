@@ -88,6 +88,24 @@ class EasyPassTests(unittest.TestCase):
         self.assertEqual(self._pass(), "PROCESSED")
         self.assertEqual(self._opened(), ["S1", "S2"])
 
+    def test_missing_work_type_on_card_is_checked_in_the_details(self):
+        self.page.work_type = "Presencial"
+        for chip, opened_form, reason in (
+            ("Presencial", True, None), ("Híbrido", False, "modalidade fora do filtro: Híbrido"),
+        ):
+            with self.subTest(chip=chip):
+                self.page._easy_handled_ids = {"S2"}
+                self.page._report_skip = Mock()
+                panel = Mock(text=f"Analista\n{chip}\nTempo integral\nTrabalho remoto eventual em alguns projetos")
+                self.page.driver.find_elements.side_effect = (
+                    lambda by, selector: [panel] if selector == self.page.JOB_DETAILS_PANEL[1] else self.cards
+                )
+                self.page._open_job.return_value[0].click.reset_mock()
+                self._pass("FAIL")
+                self.assertEqual(self.page._open_job.return_value[0].click.called, opened_form)
+                if reason:
+                    self.page._report_skip.assert_called_once_with("S1", reason)
+
     def test_failed_application_is_not_retried_after_reload(self):
         self.assertEqual(self._pass("FAIL", "SUCCESS"), "PAGE_RELOADED")
         self.assertEqual(self._pass(), "PROCESSED")

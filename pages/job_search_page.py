@@ -519,6 +519,35 @@ class JobSearchPage(BasePage):
         }
         return any(marker in normalized_text for marker in markers.get(self.work_type, ()))
 
+    @staticmethod
+    def _states_work_type(text: str) -> bool:
+        normalized = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
+        return any(marker in normalized for marker in ("presencial", "on-site", "onsite", "on site", "hibrid", "hybrid", "remot"))
+
+    def _work_type_problem_in_details(self, card_location: str) -> str:
+        """Check the work type in the open details when the card does not state it.
+
+        Returns the reason to skip the vacancy, or an empty string when it fits the filter.
+        """
+        if self.work_type == "Todas" or self._states_work_type(card_location):
+            return ""
+
+        def stated(driver):
+            for panel in driver.find_elements(*self.JOB_DETAILS_PANEL):
+                # Only a line that is just the label counts; the description may mention others.
+                for line in (panel.text or "").splitlines():
+                    if len(line.split()) <= 2 and self._states_work_type(line):
+                        return line.strip()
+            return False
+
+        try:
+            found = WebDriverWait(
+                self.driver, 3, poll_frequency=0.2, ignored_exceptions=(StaleElementReferenceException,)
+            ).until(stated)
+        except TimeoutException:
+            return "modalidade nao informada no cartao nem nos detalhes"
+        return "" if self._matches_work_type(found) else f"modalidade fora do filtro: {found}"
+
     def _load_answers(self) -> dict:
         """Carrega o arquivo de respostas conhecidas."""
         if os.path.exists(config.ANSWERS_FILE):
@@ -885,7 +914,7 @@ class JobSearchPage(BasePage):
                     self.status_queue.put(f"Pulando vaga. Localização '{location_text}' não corresponde ao filtro.")
                     self._report_skip(report_id, f"localizacao fora do filtro: {location_text}")
                     continue
-                if not self._matches_work_type(location_text):
+                if self._states_work_type(location_text) and not self._matches_work_type(location_text):
                     self.status_queue.put(f"Pulando vaga. Modalidade '{location_text}' não corresponde ao filtro '{self.work_type}'.")
                     self._report_skip(report_id, f"modalidade fora do filtro: {location_text}")
                     continue
@@ -914,6 +943,10 @@ class JobSearchPage(BasePage):
                     self._check_control_signals()
                     if closed_notice:
                         self._skip_closed_job(report_id, closed_notice)
+                        continue
+                    work_type_problem = self._work_type_problem_in_details(location_text)
+                    if work_type_problem:
+                        self._report_skip(report_id, work_type_problem)
                         continue
                     apply_button.click()
                     modal_is_open = True
@@ -1036,7 +1069,7 @@ class JobSearchPage(BasePage):
                     self.status_queue.put(f"Pulando vaga. Localização '{location_text}' não corresponde ao filtro.")
                     self._report_skip(report_id, f"localizacao fora do filtro: {location_text}")
                     continue
-                if not self._matches_work_type(location_text):
+                if self._states_work_type(location_text) and not self._matches_work_type(location_text):
                     self.status_queue.put(f"Pulando vaga. Modalidade '{location_text}' não corresponde ao filtro '{self.work_type}'.")
                     self._report_skip(report_id, f"modalidade fora do filtro: {location_text}")
                     continue
@@ -1069,6 +1102,10 @@ class JobSearchPage(BasePage):
                         closed_notice = self._closed_notice_in_details(job_title)
                         if closed_notice:
                             self._skip_closed_job(report_id, closed_notice)
+                            continue
+                        work_type_problem = self._work_type_problem_in_details(location_text)
+                        if work_type_problem:
+                            self._report_skip(report_id, work_type_problem)
                             continue
                         self._capture_job_description(report_id, details_panel)
                         self.report_store.update_job(report_id, status="em_candidatura_externa")

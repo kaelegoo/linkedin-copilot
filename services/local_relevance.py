@@ -30,8 +30,9 @@ AREAS = {
     ),
     "dados": (
         r"(?:analista|engenheir[oa]|cientista|arquitet[oa]|analise|engenharia|ciencia) de dados",
-        r"data (?:analyst|engineer|scientist)", r"business intelligence", r"bi", r"machine learning",
+        r"data (?:analyst|engineer|scientist)", r"analytics", r"power bi", r"business intelligence", r"bi", r"machine learning",
     ),
+    "sistemas ERP": (r"erp", r"sap", r"protheus", r"totvs", r"salesforce"),
     "comercial": (
         r"comercial", r"vendas?", r"vendedor[a]?", r"negocios", r"sales", r"account", r"pre-?vendas", r"investimentos",
     ),
@@ -50,6 +51,12 @@ AREAS = {
         r"seg\.? ?trabalho", r"edificacoes", r"ferroviari[ao]", r"urban[ao]",
     ),
 }
+
+IT_AREAS = frozenset((
+    "infraestrutura e suporte de TI", "desenvolvimento de software", "dados", "sistemas ERP",
+))
+# Targets such as "Analista de TI" cover every IT area, not only infrastructure.
+_GENERIC_IT = re.compile(r"(?<!\w)(?:ti|t\.i|tecnologia da informacao|informatica|tecnologia)(?!\w)")
 
 # Words describing level, place or contract; they never define the professional area.
 _GENERIC = frozenset(
@@ -72,6 +79,10 @@ def _areas(text: str) -> set[str]:
     }
 
 
+def _target_areas(target: str) -> set[str]:
+    return _areas(target) | (IT_AREAS if _GENERIC_IT.search(target) else set())
+
+
 def _core_words(text: str) -> set[str]:
     return {word for word in re.findall(r"\w+", text) if word not in _GENERIC}
 
@@ -83,10 +94,13 @@ def assess(job_title: str, target_keywords: str) -> tuple[bool | None, str]:
     if not title or not targets:
         return None, "cargo ou alvo ausente"
 
-    title_areas = _areas(title)
-    target_areas = set().union(*(_areas(target) for target in targets))
-    other_areas = title_areas - target_areas
+    # "Suporte ERP | Modulo RH" is an IT job: the module only names what the system handles.
+    title_areas = _areas(re.sub(r"\bmodulos?\b.*", " ", title))
+    target_areas = set().union(*(_target_areas(target) for target in targets))
     shared = title_areas & target_areas
+    other_areas = title_areas - target_areas
+    if shared & IT_AREAS:
+        other_areas -= IT_AREAS  # Support plus ERP, or cloud plus data, is still IT.
 
     if shared and not other_areas:
         return True, f"cargo e alvo sao da mesma area ({', '.join(sorted(shared))})"
