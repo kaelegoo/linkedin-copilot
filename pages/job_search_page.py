@@ -47,6 +47,8 @@ class JobSearchPage(BasePage):
     EXTERNAL_CONTINUE_BUTTON_FALLBACK = (By.XPATH, "//div[@aria-labelledby='jobs-apply-starter']//button[contains(normalize-space(.), 'Continuar')]")
     OFFSITE_APPLY_CONFIRMATION_YES = (By.CSS_SELECTOR, "button[data-view-name='offsite-apply-confirmation-banner-reply-yes']")
     OFFSITE_APPLY_CONFIRMATION_YES_FALLBACK = (By.XPATH, "//div[@data-view-name='offsite-apply-confirmation-banner']//button[contains(@aria-label, 'Sim') or .//span[normalize-space()='Sim']]")
+    # New layout: a link (not a button) labelled "Concluiu sua candidatura? Sim".
+    NEW_OFFSITE_YES = (By.CSS_SELECTOR, "a[aria-label$='? Sim'], button[aria-label$='? Sim'], a[aria-label$='? Yes'], button[aria-label$='? Yes']")
     OFFSITE_APPLY_CONFIRMATION_BANNER = (By.CSS_SELECTOR, "div[data-view-name='offsite-apply-confirmation-banner']")
     EASY_APPLY_TAG = (By.XPATH, ".//*[contains(., 'Candidatura simplificada')]")
     APPLICATION_DIALOGS = (By.CSS_SELECTOR, "dialog[data-testid='dialog'][open], div[role='dialog'], .jobs-easy-apply-modal")
@@ -623,36 +625,58 @@ class JobSearchPage(BasePage):
         self.pause_event.set()
         self.status_queue.put("Aba externa fechada. Retomando automaticamente...")
 
-    def _confirm_offsite_application(self):
-        """Confirma a candidatura externa no banner do LinkedIn, se ele aparecer."""
-        confirm_button = None
-        for locator in (self.OFFSITE_APPLY_CONFIRMATION_YES, self.OFFSITE_APPLY_CONFIRMATION_YES_FALLBACK):
-            confirm_button = self._find_clickable_element(locator, 12 if locator == self.OFFSITE_APPLY_CONFIRMATION_YES else 2)
-            if confirm_button is not None:
-                break
+    def _new_offsite_yes(self, job_id: str):
+        """Find "Sim" in the new layout's notice, only in the details of this same vacancy."""
+        if not job_id:
+            return None
+        for panel in self.driver.find_elements(*self.NEW_DETAILS_PANEL):
+            try:
+                if not panel.find_elements(By.CSS_SELECTOR, f"a[href*='/jobs/view/{job_id}']"):
+                    continue
+                for control in panel.find_elements(*self.NEW_OFFSITE_YES):
+                    label = (control.get_attribute("aria-label") or "").casefold()
+                    if ("candidat" in label or "appl" in label) and control.is_displayed():
+                        return control
+            except StaleElementReferenceException:
+                continue
+        return None
+
+    def _find_offsite_yes(self, job_id: str, timeout: float):
+        deadline = time.monotonic() + timeout
+        while True:
             if getattr(self, "stop_event", None) is not None and self.stop_event.is_set():
                 raise InterruptedError("Sinal de parada recebido.")
-        if confirm_button is None:
-            self.status_queue.put("AVISO: Banner 'Você se candidatou?' não apareceu após aguardar; não foi possível confirmar com 'Sim'.")
-            return False
-        try:
-            self._click_external_apply_button(confirm_button)
-        except StaleElementReferenceException:
-            # O LinkedIn pode redesenhar o banner entre a busca e o clique.
-            confirm_button = self._find_clickable_element(self.OFFSITE_APPLY_CONFIRMATION_YES, 3)
-            if confirm_button is None:
-                self.status_queue.put("AVISO: O banner foi atualizado antes do clique em 'Sim'.")
+            button = self._new_offsite_yes(job_id)
+            for locator in (self.OFFSITE_APPLY_CONFIRMATION_YES, self.OFFSITE_APPLY_CONFIRMATION_YES_FALLBACK):
+                button = button or self._find_clickable_element(locator, 0)
+            if button is not None or time.monotonic() >= deadline:
+                return button
+            time.sleep(0.2)
+
+    def _confirm_offsite_application(self, job_id: str = ""):
+        """Confirma a candidatura externa no aviso do LinkedIn, se ele aparecer."""
+        for _ in range(2):
+            button = self._find_offsite_yes(job_id, 12)
+            if button is None:
+                self.status_queue.put("AVISO: O aviso 'Concluiu sua candidatura?' não apareceu; não foi possível confirmar com 'Sim'.")
                 return False
-            self._click_external_apply_button(confirm_button)
-        try:
-            WebDriverWait(self.driver, 4, poll_frequency=0.2).until(
-                EC.invisibility_of_element_located(self.OFFSITE_APPLY_CONFIRMATION_BANNER)
-            )
-        except TimeoutException:
-            self.status_queue.put("AVISO: Clique em 'Sim' enviado, mas o banner continuou visível.")
+            try:
+                self._click_external_apply_button(button)
+                break
+            except StaleElementReferenceException:
+                continue  # O LinkedIn redesenhou o aviso entre a busca e o clique.
+        else:
+            self.status_queue.put("AVISO: O aviso foi atualizado antes do clique em 'Sim'.")
             return False
-        self.status_queue.put("Confirmação externa: botão 'Sim' clicado e banner fechado.")
+        deadline = time.monotonic() + 4
+        while self._find_offsite_yes(job_id, 0) is not None:
+            if time.monotonic() >= deadline:
+                self.status_queue.put("AVISO: Clique em 'Sim' enviado, mas o aviso continuou visível.")
+                return False
+            time.sleep(0.2)
+        self.status_queue.put("Confirmação externa: 'Sim' clicado e aviso fechado.")
         return True
+
     def _find_clickable_element(self, locator, timeout: int):
         """Encontra um botão visível sem avaliar um elemento nulo durante atualizações do DOM."""
         def find_clickable(driver):
@@ -1187,7 +1211,8 @@ class JobSearchPage(BasePage):
                         self._check_control_signals()
                         # Restore LinkedIn after the external tab closes; the driver may still target a closed handle.
                         self._restore_main_window(main_window)
-                        confirmed = self._confirm_offsite_application()
+                        # Without an external site there was no application to confirm.
+                        confirmed = bool(destination_window) and self._confirm_offsite_application(job_id)
                         self._report_outcome(
                             report_id,
                             "candidatura_externa_confirmada" if confirmed else "link_externo_aberto_manual",

@@ -54,26 +54,22 @@ class ExternalJobDetailsTests(unittest.TestCase):
 
         clickable.click.assert_called_once_with()
 
-    def test_clicks_yes_when_offsite_confirmation_is_available(self):
+    def _offsite_page(self, *found):
         page = JobSearchPage.__new__(JobSearchPage)
-        button = object()
         page.status_queue = Mock()
-        page.driver = Mock()
-        page.driver.find_element.side_effect = NoSuchElementException("banner closed")
-        page._find_clickable_element = Mock(return_value=button)
+        page._find_offsite_yes = Mock(side_effect=found)
         page._click_external_apply_button = Mock()
+        return page
 
-        self.assertTrue(page._confirm_offsite_application())
-        page._find_clickable_element.assert_called_once_with(page.OFFSITE_APPLY_CONFIRMATION_YES, 12)
+    def test_clicks_yes_when_offsite_confirmation_is_available(self):
+        button = object()
+        page = self._offsite_page(button, None)
+        self.assertTrue(page._confirm_offsite_application("1"))
         page._click_external_apply_button.assert_called_once_with(button)
 
     def test_reports_when_offsite_confirmation_does_not_appear(self):
-        page = JobSearchPage.__new__(JobSearchPage)
-        page.status_queue = Mock()
-        page._find_clickable_element = Mock(return_value=None)
-        page._click_external_apply_button = Mock()
-
-        self.assertFalse(page._confirm_offsite_application())
+        page = self._offsite_page(None)
+        self.assertFalse(page._confirm_offsite_application("1"))
         page._click_external_apply_button.assert_not_called()
 
     def test_wait_accepts_nested_title_label_on_details_panel(self):

@@ -1,0 +1,11 @@
+<!doctype html><meta charset="utf-8"><main>
+<div data-sdui-screen="com.linkedin.sdui.flagshipnav.jobs.SemanticJobDetails">
+ <a href="https://www.linkedin.com/jobs/view/123/">Analista</a>
+ <button aria-label="Esta informação foi útil? Sim" onclick="window.wrong = true">Sim</button>
+ <div id="notice"><p>Concluiu sua candidatura?</p>
+  <a href="#" aria-label="Concluiu sua candidatura? Sim" onclick="event.preventDefault(); window.answer = 'sim'; notice.remove()"><span><span>Sim</span></span></a>
+  <button type="button" aria-label="Concluiu sua candidatura? Não" onclick="window.answer = 'nao'; notice.remove()">Não</button></div>
+</div>
+<div data-view-name="offsite-apply-confirmation-banner" id="old" hidden>
+ <button data-view-name="offsite-apply-confirmation-banner-reply-yes" onclick="window.answer = 'antigo'; old.remove()">Sim</button></div>
+</main>
