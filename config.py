@@ -1,6 +1,7 @@
 """Application settings. Personal values are loaded from the local .env file."""
 
 import os
+import re
 import sys
 import json
 from pathlib import Path
@@ -73,12 +74,19 @@ LOCATIONS_KEYWORDS = [
     if term.strip()
 ]
 
+
+def parse_sites(text: str) -> tuple:
+    """Read site addresses, pasted as links or not, separated by commas or spaces."""
+    sites = []
+    for item in re.split(r"[,;\s]+", text.lower()):
+        site = re.sub(r"^https?://", "", item).split("/")[0].split(":")[0].removeprefix("www.").strip(".")
+        if site and site not in sites:
+            sites.append(site)
+    return tuple(sites)
+
+
 # External applications on these sites (and their subdomains) are skipped.
-EXTERNAL_IGNORED_SITES = tuple(
-    site.strip().lower().removeprefix("https://").removeprefix("http://").removeprefix("www.").split("/")[0]
-    for site in os.getenv("EXTERNAL_IGNORED_SITES", "bne.com.br").split(",")
-    if site.strip()
-)
+EXTERNAL_IGNORED_SITES = parse_sites(os.getenv("EXTERNAL_IGNORED_SITES", "bne.com.br"))
 
 CHROME_EXECUTABLE_PATH = os.getenv(
     "CHROME_EXECUTABLE_PATH",

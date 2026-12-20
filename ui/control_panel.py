@@ -29,7 +29,7 @@ logging.basicConfig(
     encoding='utf-8',
 )
 
-def bot_thread_worker(status_queue, answer_queue, pause_event, stop_event, application_mode, keywords, location, work_type, excluded_role_terms):
+def bot_thread_worker(status_queue, answer_queue, pause_event, stop_event, application_mode, keywords, location, work_type, excluded_role_terms, ignored_sites):
     """Função alvo da thread do robô."""
     driver = None
     try:
@@ -38,6 +38,7 @@ def bot_thread_worker(status_queue, answer_queue, pause_event, stop_event, appli
         config.LOCALIZACAO = location
         config.TIPO_VAGA = work_type
         config.AI_EXCLUDED_ROLE_TERMS = tuple(excluded_role_terms)
+        config.EXTERNAL_IGNORED_SITES = tuple(ignored_sites)
 
         status_queue.put("Conectando a uma guia ativa do Chrome...")
         driver = create_driver(stop_event=stop_event)
@@ -80,8 +81,9 @@ class ControlPanelApp(tk.Tk):
         self.work_type_vars = {
             name: tk.BooleanVar(value=name in saved_work_types) for name in ("Presencial", "Híbrida", "Remota")
         }
-        keywords, location, application_mode = self._load_search_text()
+        keywords, location, application_mode, ignored_sites = self._load_search_text()
         self.application_mode_var = tk.StringVar(value=application_mode)
+        self.ignored_sites_var = tk.StringVar(value=ignored_sites)
         self.keywords_var = tk.StringVar(value=keywords)
         self.location_var = tk.StringVar(value=location)
         from services.ai_service import DEFAULT_EXCLUDED_ROLE_TERMS
@@ -121,7 +123,7 @@ class ControlPanelApp(tk.Tk):
 
     @staticmethod
     def _load_search_text() -> tuple:
-        """Last keywords, location and application mode; invalid ones get their default."""
+        """Last keywords, location, application mode and ignored sites; invalid ones get their default."""
         try:
             saved = json.loads(config.SEARCH_TEXT_FILE.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -131,18 +133,22 @@ class ControlPanelApp(tk.Tk):
         mode = saved.get("tipo_candidatura")
         if not isinstance(mode, str) or mode not in APPLICATION_MODES:
             mode = next(iter(APPLICATION_MODES))
+        sites = saved.get("sites_ignorados")
+        if not isinstance(sites, str):  # An empty text is a choice: ignore no site.
+            sites = ", ".join(config.EXTERNAL_IGNORED_SITES)
         return *(
             value if isinstance(value, str) and value.strip() else default
             for value, default in (
                 (saved.get("cargo"), config.PALAVRAS_CHAVE), (saved.get("localizacao"), config.LOCALIZACAO),
             )
-        ), mode
+        ), mode, sites
 
     def _save_search_text(self):
         values = {
             "cargo": self.keywords_var.get().strip(),
             "localizacao": self.location_var.get().strip(),
             "tipo_candidatura": self.application_mode_var.get(),
+            "sites_ignorados": ", ".join(config.parse_sites(self.ignored_sites_var.get())),
         }
         try:
             config.SEARCH_TEXT_FILE.write_text(json.dumps(values, ensure_ascii=False), encoding="utf-8")
@@ -197,6 +203,14 @@ class ControlPanelApp(tk.Tk):
             width=47,
         )
         self.application_mode_combo.grid(row=4, column=1, sticky='w', pady=2, padx=5)
+
+        # Sites de candidatura externa a ignorar
+        tk.Label(settings_frame, text="Sites a ignorar:").grid(row=5, column=0, sticky='w', pady=2)
+        sites_frame = tk.Frame(settings_frame)
+        sites_frame.grid(row=5, column=1, sticky='w', pady=2, padx=5)
+        self.entry_ignored_sites = tk.Entry(sites_frame, textvariable=self.ignored_sites_var, width=50)
+        self.entry_ignored_sites.pack(side=tk.LEFT)
+        tk.Label(sites_frame, text="(separe por vírgula)", fg="gray").pack(side=tk.LEFT, padx=5)
 
         activity_frame = tk.LabelFrame(self, text="Acompanhamento visual", padx=10, pady=6)
         activity_frame.pack(padx=10, pady=(0, 5), fill=tk.X)
@@ -574,6 +588,7 @@ class ControlPanelApp(tk.Tk):
             check.config(state=tk.DISABLED)
         self.entry_keywords.config(state=tk.DISABLED)
         self.entry_location.config(state=tk.DISABLED)
+        self.entry_ignored_sites.config(state=tk.DISABLED)
         self.excluded_terms_button.config(state=tk.DISABLED)
         
         logging.info("Iniciando processo do Bot.")
@@ -594,10 +609,14 @@ class ControlPanelApp(tk.Tk):
         location = self.location_var.get()
         work_type = ", ".join(name for name, chosen in self.work_type_vars.items() if chosen.get()) or "Todas"
         excluded_role_terms = self.excluded_role_terms
+        ignored_sites = config.parse_sites(self.ignored_sites_var.get())
+        for site in ignored_sites:
+            if "." not in site:
+                self.update_log_visual(f"AVISO: '{site}' não é um endereço completo de site e não terá efeito. Exemplo: bne.com.br")
 
         self.bot_thread = threading.Thread(
             target=bot_thread_worker,
-            args=(self.status_queue, self.answer_queue, self.pause_event, self.stop_event, application_mode, keywords, location, work_type, excluded_role_terms),
+            args=(self.status_queue, self.answer_queue, self.pause_event, self.stop_event, application_mode, keywords, location, work_type, excluded_role_terms, ignored_sites),
             daemon=True
         )
         self.bot_thread.start()
@@ -754,6 +773,7 @@ class ControlPanelApp(tk.Tk):
             check.config(state=tk.NORMAL)
         self.entry_keywords.config(state=tk.NORMAL)
         self.entry_location.config(state=tk.NORMAL)
+        self.entry_ignored_sites.config(state=tk.NORMAL)
         self.excluded_terms_button.config(state=tk.NORMAL)
         self.pause_button.config(state=tk.DISABLED)
         self.resume_button.config(state=tk.DISABLED)

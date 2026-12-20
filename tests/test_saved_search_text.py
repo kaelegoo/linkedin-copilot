@@ -70,6 +70,27 @@ class SavedSearchTextTests(unittest.TestCase):
                 app.destroy()
                 self.assertEqual(shown, expected)
 
+    def test_ignored_sites_are_cleaned_kept_and_sent_to_the_bot(self):
+        with patch.object(config, "EXTERNAL_IGNORED_SITES", ("bne.com.br",)):
+            app, _ = self._open()
+            self.assertEqual(app.ignored_sites_var.get(), "bne.com.br")
+            app.ignored_sites_var.set("https://www.BNE.com.br/ , vagas.com.br;vagas.com.br infojobs")
+            app.check_and_start_chrome_debug = lambda: True
+            with patch("ui.control_panel.threading.Thread") as thread:
+                app.start_bot()
+            log = app.log_text.get("1.0", "end")
+            app.destroy()
+            self.assertEqual(thread.call_args.kwargs["args"][-1], ("bne.com.br", "vagas.com.br", "infojobs"))
+            self.assertIn("'infojobs' não é um endereço completo", log)
+            self.assertNotIn("'vagas.com.br' não é", log)
+            app, _ = self._open()
+            self.assertEqual(app.ignored_sites_var.get(), "bne.com.br, vagas.com.br, infojobs")
+            app.ignored_sites_var.set("")
+            app.on_closing()
+            app, _ = self._open()
+            self.assertEqual(app.ignored_sites_var.get(), "")
+            app.destroy()
+
 
 if __name__ == "__main__":
     unittest.main()
