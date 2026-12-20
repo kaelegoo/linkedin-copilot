@@ -98,6 +98,8 @@ Para usar IA, configure um servidor compatível com `/chat/completions`, ajuste 
 
 A relevância compara a função principal do cargo com as palavras-chave e aplica os termos de exclusão configurados. Em buscas por infraestrutura ou outras funções de TI, cibersegurança, SIEM, SOC e segurança da informação são considerados especialidades próximas, salvo se forem adicionados à lista de exclusões. Confira a vaga e as respostas antes de enviar; a IA pode interpretar incorretamente descrições ambíguas.
 
+Se o servidor de IA não responder, a relevância é decidida por uma análise local que compara a área profissional do cargo com a do alvo. Cargos que misturam áreas ou não deixam a área clara continuam sendo pulados. Após uma falha de conexão, o robô espera 60 segundos antes de tentar a IA de novo. Nas perguntas do formulário, sem IA ele usa respostas salvas e fatos explícitos do perfil; o restante é perguntado a você.
+
 ## Diagnóstico
 
 - **Chrome não encontrado:** confira `CHROME_EXECUTABLE_PATH`.

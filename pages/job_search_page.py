@@ -492,12 +492,13 @@ class JobSearchPage(BasePage):
                     f"Relevancia confirmada por proximidade com a area de TI: '{sanitize_text(title)}'."
                 )
             else:
-                self.status_queue.put(f"Relevancia confirmada pela IA: '{sanitize_text(title)}'.")
+                source = "pela analise local (IA indisponivel)" if ai_debug.get("origem") == "analise local" else "pela IA"
+                self.status_queue.put(f"Relevancia confirmada {source}: '{sanitize_text(title)}'.")
             self.report_store.update_job(report_id, status="aprovada_para_processamento")
             return True
         if relevant is False:
             reason = ai_debug.get("motivo", "IA rejeitou a compatibilidade")
-            self.status_queue.put(f"Vaga ignorada pela IA: '{sanitize_text(title)}' nao corresponde ao alvo configurado. Motivo: {sanitize_text(reason)}")
+            self.status_queue.put(f"Vaga ignorada: '{sanitize_text(title)}' nao corresponde ao alvo configurado. Motivo: {sanitize_text(reason)}")
             self._report_skip(report_id, reason)
         else:
             reason = ai_debug.get("motivo", "IA nao conseguiu avaliar a relevancia")

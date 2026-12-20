@@ -285,7 +285,7 @@ class ApplicationModal(BasePage):
                 question, options, profile_context=profile_context, field_type=field_type
             ) or "").strip()
             self._record_ai_attempt(question, options, field_type, True, "consulta realizada", getattr(self.ai_service, "last_answer_debug", {}))
-            if answer.upper() == "UNSURE":
+            if not answer or answer.upper() == "UNSURE":
                 profile_answer = self._explicit_english_level_answer(question, profile_context, options)
                 if profile_answer:
                     self.status_queue.put(
@@ -300,7 +300,7 @@ class ApplicationModal(BasePage):
             elif answer.upper() == "UNSURE":
                 self.status_queue.put("IA consultada, mas nao encontrou resposta segura no contexto.")
             else:
-                self.status_queue.put("AVISO: IA indisponivel ou resposta vazia.")
+                self.status_queue.put("AVISO: IA indisponivel e o perfil nao traz essa resposta; sera necessaria resposta manual.")
             return answer
         except Exception as error:
             self.status_queue.put("AVISO: IA indisponivel; sera necessaria resposta manual.")
