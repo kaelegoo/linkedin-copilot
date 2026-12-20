@@ -62,6 +62,7 @@ class EasyPassTests(unittest.TestCase):
         page._is_job_relevant = Mock(return_value=True)
         page._save_applied_job = Mock()
         page._open_job = Mock(return_value=(Mock(), ""))
+        page._close_application_form = Mock()
         page._capture_job_description = Mock()
         page.wait = Mock()
         self.cards = [self._card("L1", False), self._card("S1", True), self._card("L2", False), self._card("S2", True)]

@@ -1,0 +1,40 @@
+<!doctype html><meta charset="utf-8"><main><div role="button" componentkey="job-card-component-ref-1">Vaga</div><p id="state"></p></main>
+<dialog data-testid="dialog" id="sheet">
+ <button type="button" data-dialog-dismiss aria-label="Fechar" onclick="prompt_.show()">x</button>
+ <header><h2>Candidate-se à empresa Resume Corp</h2></header>
+ <div data-testid="dialog-content"><p componentkey="sduiA11y_screenStart" id="page"></p><div data-testid="lazy-column" id="body"></div>
+ <div id="nav"></div></div>
+</dialog>
+<dialog data-testid="dialog" id="prompt_"><button type="button" data-dialog-dismiss aria-label="Fechar" onclick="prompt_.close()">x</button>
+ <h2>Salvar esta candidatura?</h2><button type="button" onclick="prompt_.close();sheet.close()">Descartar</button><button type="button">Salvar</button></dialog>
+<dialog data-testid="dialog" id="done"><button type="button" data-dialog-dismiss aria-label="Fechar" onclick="done.close()">x</button><h2>Sua candidatura foi enviada</h2></dialog>
+<script>
+const resume = checked => `<p>Currículo*</p><fieldset role="radiogroup"><div componentkey="easyApplyUploadedResumeRef"></div>
+ <div><input type="radio" id="cv1" name="cv" aria-label="cv.pdf" ${checked}><label for="cv1"></label></div></fieldset>`;
+const radio = `<div componentkey="easyApplyFieldFocus_q1"><p>Possui inglês avançado?*</p><fieldset role="radiogroup">
+ <div><input type="radio" id="r1" name="r" aria-label="Possui inglês avançado?"><label for="r1"></label><p>Yes</p></div>
+ <div><input type="radio" id="r2" name="r" aria-label="Possui inglês avançado?"><label for="r2"></label><p>No</p></div></fieldset></div>`;
+const years = `<p>Há quantos anos você já usa Python no trabalho?*</p><div componentkey="easyApplyFieldFocus_q2">
+ <input required type="text" id="t1" aria-label="Há quantos anos você já usa Python no trabalho?\n"><div><p>0/20</p></div></div>
+ <p>LinkedIn profile*</p><textarea required id="t2" aria-label="LinkedIn profile" componentkey="easyApplyFieldFocus_q3"></textarea>
+ <div componentkey="easyApplyFieldFocus_q4"><label for="t3">Photo</label><input type="text" id="t3"></div>`;
+const phone = `<p>Contact info</p><div componentkey="easyApplyFieldFocus_p"><label for="tel">Phone*</label><input required id="tel" type="tel" value="1"></div>`;
+const steps = [[phone, 'Avançar'], [resume('checked'), 'Avançar'], ['<p>Education</p>', 'Avançar'], ['<p>Perguntas adicionais</p>' + radio + years, 'Avaliar'], ['<p>Avalie</p>', 'Enviar candidatura']];
+const single = [[phone + resume('') + radio + years, 'Enviar candidatura']];
+let flow = steps;
+function show(i) {
+  if (i >= flow.length) { window.sent = [...sheet.querySelectorAll('input')].map(x => x.checked || x.value); sheet.close(); if (window.statusOnly) state.textContent = 'Candidatura enviada'; else done.show(); return; }
+  page.textContent = `${i + 1} de ${flow.length} páginas`; body.innerHTML = flow[i][0];
+  nav.innerHTML = `<button type="button">${flow[i][1]}</button>`;
+  nav.firstChild.onclick = () => { window.answers = {...window.answers, yes: document.querySelector('#r1')?.checked ?? window.answers?.yes, years: document.querySelector('#t1')?.value ?? window.answers?.years, cv: document.querySelector('#cv1')?.checked ?? window.answers?.cv}; show(i + 1); };
+}
+// Like LinkedIn, replace the options with new nodes as soon as one is marked.
+document.addEventListener('change', event => {
+  const set = event.target.closest('[componentkey="easyApplyFieldFocus_q1"] fieldset');
+  if (!set) return;
+  const copy = set.cloneNode(true);
+  copy.querySelectorAll('input').forEach(input => { input.checked = input.id === event.target.id; });
+  set.replaceWith(copy);
+});
+function start(which, delay) { flow = which; setTimeout(() => { show(0); sheet.show(); }, delay); }
+</script>

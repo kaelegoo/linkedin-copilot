@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import time
@@ -48,9 +49,20 @@ class JobReportStore:
         return sanitize_text(value, 6000)
 
     def _write_json(self, path: Path, value: dict):
+        """Antivirus and indexers lock files briefly on Windows; a report must never drop a vacancy."""
         temporary = path.with_suffix(path.suffix + ".tmp")
-        temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
-        temporary.replace(path)
+        content = json.dumps(value, ensure_ascii=False, indent=2)
+        for attempt in range(6):
+            try:
+                temporary.write_text(content, encoding="utf-8")
+                temporary.replace(path)
+                break
+            except PermissionError as error:
+                if attempt == 5:
+                    # The record stays in memory and is written again on its next update.
+                    logging.warning("Relatório %s não gravado agora: %s", path.name, sanitize_text(error))
+                    return
+                time.sleep(0.05 * 2 ** attempt)
         if os.name != "nt":
             path.chmod(0o600)
 

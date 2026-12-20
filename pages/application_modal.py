@@ -89,6 +89,26 @@ class _ModalSignalsParser(HTMLParser):
             elif capture["kind"] == "question" and text:
                 self.questions.append(text)
 
+class _FieldAsGroup:
+    """In the new layout some questions are a bare field; let it be searched like a group."""
+
+    def __init__(self, driver, field):
+        self._driver, self._field = driver, field
+
+    def __getattr__(self, name):
+        return getattr(self._field, name)
+
+    def find_elements(self, by, selector):
+        matches = self._driver.execute_script("return arguments[0].matches(arguments[1]);", self._field, selector)
+        return [self._field] if matches else []
+
+    def find_element(self, by, selector):
+        found = self.find_elements(by, selector)
+        if not found:
+            raise NoSuchElementException(selector)
+        return found[0]
+
+
 class ApplicationModal(BasePage):
     """
     Versão definitiva do modal, com a máquina de estados precisa para seguir
@@ -110,29 +130,44 @@ class ApplicationModal(BasePage):
     }
 
     # --- Locators ---
+    # The new layout uses a native <dialog> outside <main>, with random classes and no <form>.
+    NEW_DIALOG = "dialog[data-testid='dialog'][open]"
+    ACTIVE_MODAL = (By.CSS_SELECTOR, f"{NEW_DIALOG}, div[role='dialog'], .jobs-easy-apply-modal")
+    NEW_QUESTION_KEY = "easyApplyFieldFocus"
+    NEW_RESUME_LIST = (By.CSS_SELECTOR, "[componentkey='easyApplyUploadedResumeRef']")
+    NEW_RESUME_RADIOS = (By.XPATH, ".//fieldset[.//*[@componentkey='easyApplyUploadedResumeRef']]//input[@type='radio']")
     MODAL_HEADER_TITLE = (By.CSS_SELECTOR, "div[data-test-modal][role='dialog'] .ph5 h3")
     MODAL_FALLBACK_TITLE = (By.CSS_SELECTOR, "div[data-test-modal][role='dialog'] .ph5 h4")
     WORK_EXPERIENCE_TITLE = (By.CSS_SELECTOR, "div[data-test-modal][role='dialog'] h3.t-16")
     MODAL_FORM_TITLE = (By.CSS_SELECTOR, "div.jobs-easy-apply-modal h3.t-16")
-    FORM_GROUPS = (By.CSS_SELECTOR, ".fb-dash-form-element")
+    FORM_GROUPS = (By.CSS_SELECTOR, f".fb-dash-form-element, {NEW_DIALOG} [componentkey^='{NEW_QUESTION_KEY}']")
     TEXT_INPUTS = (By.CSS_SELECTOR, "input:not([type='radio']):not([type='checkbox']):not([type='file']):not([type='hidden']), textarea")
     
     # Botões de progresso específicos para cada etapa
     NEXT_BUTTON = (By.CSS_SELECTOR, "button[data-easy-apply-next-button]")
     NEXT_BUTTON_FALLBACK = (By.CSS_SELECTOR, "button[aria-label='Avançar para próxima etapa']")
     OPTIONAL_NEXT_BUTTON = (By.CSS_SELECTOR, "button[data-easy-apply-next-button]")
-    BUTTON_BY_NEXT_TEXT = (By.XPATH, "//div[contains(@class, 'jobs-easy-apply-modal')]//button[normalize-space()='Avançar']")
-    REVIEW_BUTTON = (By.CSS_SELECTOR, "button[aria-label='Revise sua candidatura']")
-    SUBMIT_BUTTON = (By.CSS_SELECTOR, "button[aria-label='Enviar candidatura']")
+    BUTTON_BY_NEXT_TEXT = (By.XPATH, (
+        "//div[contains(@class, 'jobs-easy-apply-modal')]//button[normalize-space()='Avançar']"
+        " | //dialog[@open]//button[normalize-space()='Avançar' or normalize-space()='Next' or normalize-space()='Continuar']"
+    ))
+    REVIEW_BUTTON = (By.XPATH, (
+        "//button[@aria-label='Revise sua candidatura']"
+        " | //dialog[@open]//button[normalize-space()='Avaliar' or normalize-space()='Revisar' or normalize-space()='Review']"
+    ))
+    SUBMIT_BUTTON = (By.XPATH, (
+        "//button[@aria-label='Enviar candidatura']"
+        " | //dialog[@open]//button[normalize-space()='Enviar candidatura' or normalize-space()='Submit application']"
+    ))
     
     DONE_BUTTON = (By.XPATH, "//button[contains(., 'Concluído')]")
     APPLICATION_SENT_MODAL = (By.CSS_SELECTOR, "div[data-test-modal][role='dialog'] h2#post-apply-modal")
     APPLICATION_SENT_HEADING = (By.CSS_SELECTOR, "div[data-test-modal][role='dialog'] .jpac-modal-header")
-    SUCCESS_MODAL_CLOSE = (By.CSS_SELECTOR, "div[data-test-modal][role='dialog'] button[data-test-modal-close-btn]")
+    SUCCESS_MODAL_CLOSE = (By.CSS_SELECTOR, f"div[data-test-modal][role='dialog'] button[data-test-modal-close-btn], {NEW_DIALOG} button[data-dialog-dismiss]")
     SELECTED_RESUME_CARD = (By.CSS_SELECTOR, ".jobs-document-upload-redesign-card__container--selected")
     ANY_RESUME_CARD = (By.CSS_SELECTOR, ".jobs-document-upload-redesign-card__container")
     RESUME_CARD_LABEL = (By.TAG_NAME, "label")
-    VALIDATION_ERROR = (By.CSS_SELECTOR, ".artdeco-inline-feedback--error")
+    VALIDATION_ERROR = (By.CSS_SELECTOR, f".artdeco-inline-feedback--error, {NEW_DIALOG} [id^='error-message-']")
     UPLOAD_INPUT = (By.CSS_SELECTOR, 'input[type="file"]')
 
     def __init__(self, driver: WebDriver, status_queue: Queue, answer_queue: Queue, pause_event: threading.Event, stop_event: threading.Event, answers_dict: dict, report_store=None, job_report_id: str | None = None):
@@ -152,6 +187,108 @@ class ApplicationModal(BasePage):
                 "pergunta": question, "opcoes_disponiveis": options, "tipo_campo": field_type,
                 "resposta_escolhida": answer, "origem": source, "aplicada": applied, "resultado": outcome,
             })
+
+    def _active_modal(self):
+        """Return the visible application modal of either layout, or None."""
+        for element in self.driver.find_elements(*self.ACTIVE_MODAL):
+            try:
+                if element.is_displayed():
+                    return element
+            except StaleElementReferenceException:
+                continue
+        return None
+
+    @staticmethod
+    def _is_new_dialog(modal) -> bool:
+        return getattr(modal, "tag_name", "") == "dialog"
+
+    def _is_new_group(self, group) -> bool:
+        key = group.get_attribute("componentkey") if hasattr(group, "get_attribute") else ""
+        return isinstance(key, str) and key.startswith(self.NEW_QUESTION_KEY)
+
+    def _as_group(self, element):
+        is_field = getattr(element, "tag_name", "") in ("input", "textarea", "select")
+        return _FieldAsGroup(self.driver, element) if is_field else element
+
+    def _group_by_key(self, key: str):
+        """The new layout redraws a question when it changes; find it again by its key."""
+        escaped = key.replace("\\", "\\\\").replace('"', '\\"')
+        found = self.driver.find_elements(By.CSS_SELECTOR, f'{self.NEW_DIALOG} [componentkey="{escaped}"]')
+        return self._as_group(found[0]) if found else None
+
+    def _is_optional_group(self, group) -> bool:
+        """Only the new layout marks every mandatory question; its optional ones can stay empty."""
+        return (
+            self._is_new_group(group)
+            and "*" not in group.text
+            and not group.find_elements(By.CSS_SELECTOR, "[required], [aria-required='true']")
+        )
+
+    def _step_headings(self, modal) -> list:
+        """Step title and page counter; the <h2> only holds the company name."""
+        return [text for text in self.driver.execute_script(
+            """
+            const text = node => node ? node.innerText.replace(/\\s+/g, ' ').trim() : '';
+            const column = arguments[0].querySelector("[data-testid='lazy-column']");
+            return [
+              text([...(column || arguments[0]).querySelectorAll('p')].find(node => text(node))),
+              text(arguments[0].querySelector("[componentkey='sduiA11y_screenStart']")),
+            ];
+            """, modal) if text]
+
+    def _new_group_choices(self, group) -> list:
+        """Pair each radio/checkbox with the text after it; the new labels are empty."""
+        return self.driver.execute_script(
+            """
+            const group = arguments[0];
+            const inputs = [...group.querySelectorAll("input[type='radio'], input[type='checkbox']")];
+            return inputs.map((input, index) => {
+              const walker = document.createTreeWalker(group, NodeFilter.SHOW_TEXT);
+              walker.currentNode = input;
+              let node;
+              while ((node = walker.nextNode())) {
+                const next = inputs[index + 1];
+                if (next && !(node.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING)) break;
+                if (node.textContent.trim()) {
+                  const block = node.parentElement.closest('p, label') || node.parentElement;
+                  return {input, text: block.innerText.replace(/\\s+/g, ' ').trim()};
+                }
+              }
+              return {input, text: ''};
+            });
+            """, group) or []
+
+    def _question_text(self, group) -> str:
+        """Read the question of a group in either layout."""
+        if not self._is_new_group(group):
+            element = next(iter(
+                group.find_elements(By.TAG_NAME, "legend") or group.find_elements(By.TAG_NAME, "label")
+            ), None)
+            return self._clean_question_text(element.text) if element else ""
+        # Text fields keep the question outside the group, where only aria-label repeats it.
+        # In checkboxes aria-label may name the option instead of the question.
+        if not group.find_elements(By.CSS_SELECTOR, "input[type='checkbox']"):
+            for field in group.find_elements(By.CSS_SELECTOR, "input, textarea, select"):
+                text = " ".join((field.get_attribute("aria-label") or "").split()).rstrip("* ")
+                if text:
+                    return text
+        for selector in ("legend", "label", "p"):
+            for element in group.find_elements(By.TAG_NAME, selector):
+                text = " ".join(element.text.split()).rstrip("* ")
+                if text:
+                    return text
+        return ""
+
+    def _ensure_new_resume_selected(self):
+        """The new layout preselects the latest resume; choose the first one only if none is."""
+        modal = self._active_modal()
+        if modal is None or not self._is_new_dialog(modal):
+            return False
+        radios = modal.find_elements(*self.NEW_RESUME_RADIOS)
+        if radios and not any(radio.is_selected() for radio in radios):
+            self.driver.execute_script("arguments[0].click();", radios[0])
+            self.status_queue.put("Primeiro currículo da lista selecionado.")
+        return True
 
     def _load_answers(self) -> dict:
         """Load the saved answers and which of them the user has confirmed."""
@@ -294,6 +431,8 @@ class ApplicationModal(BasePage):
 
     def _get_available_options(self, group) -> list:
         options = []
+        if self._is_new_group(group) and group.find_elements(By.CSS_SELECTOR, "input[type='radio'], input[type='checkbox']"):
+            return list(dict.fromkeys(c["text"] for c in self._new_group_choices(group) if c["text"]))
         try:
             select_element = group.find_element(By.TAG_NAME, "select")
             options.extend(
@@ -409,6 +548,10 @@ class ApplicationModal(BasePage):
         for option in options:
             if self._screen_key(option.strip()) == normalized_answer:
                 return option
+        # LinkedIn mixes languages: "Yes/No" options appear in Portuguese forms.
+        equivalent = {"sim": "yes", "yes": "sim", "nao": "no", "no": "nao"}.get(normalized_answer)
+        if equivalent:
+            return next((option for option in options if self._screen_key(option.strip()) == equivalent), "")
         return ""
 
     @staticmethod
@@ -607,6 +750,12 @@ class ApplicationModal(BasePage):
 
     def _get_current_screen_title(self) -> str:
         """Return a title from the active (visible) part of the modal."""
+        modal = self._active_modal()
+        if modal is not None and self._is_new_dialog(modal):
+            try:
+                return next(iter(self._step_headings(modal)), "unknown").lower()[:120]
+            except StaleElementReferenceException:
+                return "unknown"
         title_locators = (
             self.MODAL_HEADER_TITLE,
             self.MODAL_FALLBACK_TITLE,
@@ -644,8 +793,7 @@ class ApplicationModal(BasePage):
 
     def _collect_screen_signals(self) -> dict:
         """Collect current-step signals from visible elements, not hidden modal panels."""
-        modals = self.driver.find_elements(By.CSS_SELECTOR, "div[role='dialog'], .jobs-easy-apply-modal")
-        modal = next((element for element in modals if element.is_displayed()), None)
+        modal = self._active_modal()
         if modal is None:
             return self._signals_from_html("")
 
@@ -686,6 +834,10 @@ class ApplicationModal(BasePage):
             signals["tem_cartao_curriculo"] = any(card.is_displayed() for card in resume_cards)
             forms = modal.find_elements(By.TAG_NAME, "form")
             signals["tem_formulario"] = any(form.is_displayed() for form in forms)
+            if self._is_new_dialog(modal):
+                headings = self._step_headings(modal)
+                signals["tem_cartao_curriculo"] = bool(modal.find_elements(*self.NEW_RESUME_LIST))
+                signals["tem_formulario"] = True
         except StaleElementReferenceException:
             # A redraw can invalidate one element; retry with an empty stage snapshot.
             signals["tem_cartao_curriculo"] = False
@@ -736,7 +888,7 @@ class ApplicationModal(BasePage):
             return "contact"
         if "curriculo" in key or "resume" in key:
             return "resume"
-        if "work experience" in key:
+        if key in {"work experience", "experiencia profissional", "education", "formacao academica"} or "work experience" in key:
             return "work_experience"
         if "marque esta vaga como preferencial" in key or "top choice" in key:
             return "optional"
@@ -777,7 +929,7 @@ class ApplicationModal(BasePage):
         try:
             folder = save_failure_context(
                 self.driver, f"etapa_{step}_{title}", reason, signals,
-                selector="div[role='dialog'], .artdeco-modal__content, .jobs-easy-apply-modal",
+                selector=f"{self.NEW_DIALOG}, div[role='dialog'], .artdeco-modal__content, .jobs-easy-apply-modal",
             )
             self.status_queue.put(f"HTML de depuração salvo em: {folder}")
             return folder
@@ -797,7 +949,38 @@ class ApplicationModal(BasePage):
                     return True
             except StaleElementReferenceException:
                 continue
+        return self._new_layout_confirms_submission()
+
+    def _new_layout_confirms_submission(self) -> bool:
+        """Accept only an explicit confirmation, never the mere absence of the form."""
+        for dialog in self.driver.find_elements(By.CSS_SELECTOR, self.NEW_DIALOG):
+            try:
+                if not dialog.is_displayed():
+                    continue
+                labels = {self._screen_key(button.text.strip()) for button in dialog.find_elements(By.TAG_NAME, "button")}
+                if labels & {"enviar candidatura", "submit application", "avancar", "next", "avaliar", "review", "voltar", "back"}:
+                    continue
+                if re.search(
+                    r"candidatura (?:foi )?enviada|application (?:was |has been )?(?:sent|submitted)",
+                    self._screen_key(dialog.text),
+                ):
+                    return True
+            except StaleElementReferenceException:
+                continue
         return False
+
+    def _details_show_submission(self) -> bool:
+        """After submitting, the vacancy page shows "Candidatura enviada" as its status."""
+        try:
+            if self._active_modal() is not None:
+                return False
+            return any(
+                self._screen_key(line.strip()) in {"candidatura enviada", "application submitted"}
+                for main in self.driver.find_elements(By.TAG_NAME, "main")
+                for line in main.text.splitlines()
+            )
+        except StaleElementReferenceException:
+            return False
 
     def _dismiss_application_sent_modal(self):
         """Close LinkedIn's post-submit confirmation when its close control exists."""
@@ -823,8 +1006,7 @@ class ApplicationModal(BasePage):
         """Valida campos obrigatórios e erros visíveis antes de avançar ou enviar."""
         errors = []
         seen = set()
-        modal_elements = self.driver.find_elements(By.CSS_SELECTOR, "div[role='dialog'], .jobs-easy-apply-modal")
-        scope = modal_elements[0] if modal_elements else self.driver
+        scope = self._active_modal() or self.driver
         for feedback in scope.find_elements(*self.VALIDATION_ERROR):
             try:
                 if feedback.is_displayed() and feedback.text.strip():
@@ -917,6 +1099,9 @@ class ApplicationModal(BasePage):
             field.send_keys(answer)
             return (field.get_attribute("value") or "").strip() == answer.strip()
 
+        if self._is_new_group(group):
+            return self._choose_in_new_group(group.get_attribute("componentkey"), answer)
+
         labels = group.find_elements(By.TAG_NAME, "label")
         for label in labels:
             if self._screen_key(label.text.strip()) == self._screen_key(answer):
@@ -925,6 +1110,26 @@ class ApplicationModal(BasePage):
                     By.CSS_SELECTOR, "input[type='radio']:checked, input[type='checkbox']:checked"
                 )
                 return bool(selected)
+        return False
+
+    def _choose_in_new_group(self, key: str, answer: str) -> bool:
+        """Mark the option and confirm it on the redrawn question, clicking only while unmarked."""
+        for _ in range(4):
+            self._check_control_signals()
+            try:
+                group = self._group_by_key(key)
+                choice = next((item for item in self._new_group_choices(group)
+                               if self._screen_key(item["text"]) == self._screen_key(answer.strip())), None) if group else None
+                if choice:
+                    if not choice["input"].is_selected():
+                        # The real input is covered by its drawn label.
+                        self.driver.execute_script("arguments[0].click();", choice["input"])
+                        time.sleep(0.4)
+                        continue
+                    return True
+            except StaleElementReferenceException:
+                pass
+            time.sleep(0.2)
         return False
 
     def _handle_questions_screen(self):
@@ -944,25 +1149,22 @@ class ApplicationModal(BasePage):
                 driver.find_elements(*self.FORM_GROUPS)
                 or driver.find_elements(*self.NEXT_BUTTON)
                 or driver.find_elements(*self.REVIEW_BUTTON)
+                or driver.find_elements(*self.BUTTON_BY_NEXT_TEXT)
             )
 
         WebDriverWait(self.driver, 2, poll_frequency=0.2).until(questions_or_progress_ready)
         for _ in range(15):
             self._check_control_signals()
-            groups = self.driver.find_elements(*self.FORM_GROUPS)
+            groups = [self._as_group(group) for group in self.driver.find_elements(*self.FORM_GROUPS)]
             pending_group = None
             question_text = ""
             for group in groups:
                 try:
-                    if self._group_has_answer(group):
+                    if self._group_has_answer(group) or self._is_optional_group(group):
                         continue
-                    question_element = next(
-                        iter(group.find_elements(By.TAG_NAME, "legend") or group.find_elements(By.TAG_NAME, "label")),
-                        None,
-                    )
-                    if question_element and question_element.text.strip():
+                    question_text = self._question_text(group)
+                    if question_text:
                         pending_group = group
-                        question_text = self._clean_question_text(question_element.text)
                         break
                 except StaleElementReferenceException:
                     continue
@@ -981,9 +1183,14 @@ class ApplicationModal(BasePage):
                     raise
                 return True
 
+            pending_key = pending_group.get_attribute("componentkey") if self._is_new_group(pending_group) else ""
             normalized_question = answer_memory.question_key(question_text)
             options = self._get_available_options(pending_group)
             field_type = self._get_question_field_type(pending_group)
+            # The new layout no longer marks numeric fields in their IDs.
+            if (field_type == "text" and not options and self._is_new_group(pending_group)
+                    and re.search(r"\bquantos anos\b|\bhow many years\b", self._screen_key(question_text))):
+                field_type = "numeric"
             cached_answer = self._cached_answer_for_question(question_text)
             answer = self._usable_saved_answer(question_text, cached_answer, options, field_type)
             needs_confirmation = answer_memory.always_confirm(question_text)
@@ -1029,7 +1236,9 @@ class ApplicationModal(BasePage):
                 self._report_qa(question_text, options, field_type, answer, answer_source, False, "sem_resposta_segura")
                 raise ValueError("Pergunta terminou sem resposta segura.")
             try:
-                applied = self._apply_group_answer(pending_group, answer, options)
+                applied = self._apply_group_answer(
+                    (self._group_by_key(pending_key) if pending_key else None) or pending_group, answer, options
+                )
             except Exception as error:
                 self._report_qa(question_text, options, field_type, answer, answer_source, False, f"erro_ao_aplicar: {sanitize_text(error)}")
                 raise
@@ -1043,6 +1252,14 @@ class ApplicationModal(BasePage):
             if answered_by_ai:
                 self._pause_after_ai_answer()
         raise ValueError("Limite de perguntas por etapa excedido.")
+
+    def _advance(self):
+        """Go to the next step; the last one before submission only offers the review button."""
+        review = next((button for button in self.driver.find_elements(*self.REVIEW_BUTTON) if button.is_displayed()), None)
+        if review:
+            self._click_modal_button(self.REVIEW_BUTTON)
+        else:
+            self._click_next_button()
 
     def _handle_contact_step(self) -> str:
         self.status_queue.put("Processando: Informações de Contato.")
@@ -1059,7 +1276,8 @@ class ApplicationModal(BasePage):
     def _handle_resume_step(self) -> str:
         self.status_queue.put("Processando: Currículo.")
         try:
-            self.driver.find_element(*self.SELECTED_RESUME_CARD)
+            if not self._ensure_new_resume_selected():
+                self.driver.find_element(*self.SELECTED_RESUME_CARD)
         except NoSuchElementException:
             try:
                 self._find_element(self.ANY_RESUME_CARD).find_element(*self.RESUME_CARD_LABEL).click()
@@ -1067,7 +1285,7 @@ class ApplicationModal(BasePage):
             except (TimeoutException, NoSuchElementException):
                 self.status_queue.put("AVISO: Nenhum card de currículo para selecionar.")
         self._require_valid_form()
-        self._click_next_button()
+        self._advance()
         return "optional_or_questions"
 
     def _handle_questions_step(self) -> str:
@@ -1087,19 +1305,44 @@ class ApplicationModal(BasePage):
         return "questions_or_review"
 
     def _handle_work_experience_step(self) -> str:
-        self.status_queue.put("Processando: Experiência profissional.")
+        self.status_queue.put("Processando: Experiência profissional e formação.")
+        modal = self._active_modal()
+        if modal is not None and self._is_new_dialog(modal) and modal.find_elements(*self.FORM_GROUPS):
+            self._handle_questions_screen()
         self._require_valid_form()
-        self._click_next_button()
+        self._advance()
         return "next_step"
 
     def _handle_review_step(self) -> str:
+        # Short forms of the new layout bring resume, questions and submit on a single page.
+        if self._ensure_new_resume_selected() and self.driver.find_elements(*self.FORM_GROUPS):
+            self._handle_questions_screen()
         self._require_valid_form()
         self.status_queue.put("Processando: Revisão. Enviando candidatura...")
         self._click_modal_button(self.SUBMIT_BUTTON)
-        WebDriverWait(self.driver, 10, poll_frequency=0.2).until(lambda _: self._is_application_sent())
+        try:
+            WebDriverWait(self.driver, 10, poll_frequency=0.2).until(
+                lambda _: self._is_application_sent() or self._details_show_submission()
+            )
+        except TimeoutException:
+            raise TimeoutException(
+                "O envio foi clicado, mas o LinkedIn não mostrou a confirmação. Confira em Minhas vagas."
+            ) from None
         self._dismiss_application_sent_modal()
         self.status_queue.put("Candidatura enviada com sucesso!")
         return "SUCCESS"
+
+    def _wait_for_known_screen(self, timeout: float):
+        """The form is drawn some seconds after the click; return its title, signals and state."""
+        deadline = time.monotonic() + timeout
+        while True:
+            self._check_control_signals()
+            title = self._get_current_screen_title()
+            signals = self._collect_screen_signals()
+            state = self._classify_screen(title, signals)
+            if state != "unknown" or time.monotonic() >= deadline:
+                return title, signals, state
+            self.stop_event.wait(timeout=0.3)
 
     def process_application(self, curriculum_path: str) -> str:
         """Executa cada etapa por um tratador próprio e registra a transição esperada."""
@@ -1112,16 +1355,14 @@ class ApplicationModal(BasePage):
             "review": self._handle_review_step,
         }
         expected_transition = "início"
-        for step in range(1, 11):
+        for step in range(1, 21):
             self._check_control_signals()
             if self._is_application_sent():
                 self.status_queue.put("Candidatura enviada com sucesso! Confirmando a tela final...")
                 self._dismiss_application_sent_modal()
                 return "SUCCESS"
 
-            current_title = self._get_current_screen_title()
-            signals = self._collect_screen_signals()
-            state = self._classify_screen(current_title, signals)
+            current_title, signals, state = self._wait_for_known_screen(config.DEFAULT_WAIT_SECONDS if step == 1 else 3)
             self.status_queue.put(f"[Etapa {step}] Tela: '{current_title}' (estado: {state})")
             if self.report_store:
                 self.report_store.add_event(self.job_report_id, "tela_detectada", {

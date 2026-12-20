@@ -49,8 +49,7 @@ class JobSearchPage(BasePage):
     OFFSITE_APPLY_CONFIRMATION_YES_FALLBACK = (By.XPATH, "//div[@data-view-name='offsite-apply-confirmation-banner']//button[contains(@aria-label, 'Sim') or .//span[normalize-space()='Sim']]")
     OFFSITE_APPLY_CONFIRMATION_BANNER = (By.CSS_SELECTOR, "div[data-view-name='offsite-apply-confirmation-banner']")
     EASY_APPLY_TAG = (By.XPATH, ".//*[contains(., 'Candidatura simplificada')]")
-    CLOSE_MODAL_BUTTON = (By.CSS_SELECTOR, "button[aria-label='Fechar']")
-    DISCARD_BUTTON = (By.CSS_SELECTOR, "button[data-control-name='discard_application_confirm_btn']")
+    APPLICATION_DIALOGS = (By.CSS_SELECTOR, "dialog[data-testid='dialog'][open], div[role='dialog'], .jobs-easy-apply-modal")
     NEXT_PAGE_BUTTON = (By.CSS_SELECTOR, "button[aria-label='Ver próxima página'], button[data-testid='pagination-controls-next-button-visible']")
     JOB_DETAILS_PANEL = (By.CSS_SELECTOR, ".jobs-search__job-details--wrapper, div[data-sdui-screen$='SemanticJobDetails']")
     JOB_DETAILS_TITLE = (By.CSS_SELECTOR, "h1, h2, .job-details-jobs-unified-top-card__job-title, a[href*='/jobs/view/']")
@@ -860,6 +859,48 @@ class JobSearchPage(BasePage):
         except StaleElementReferenceException:
             return False
 
+    def _click_easy_apply(self, button, job_title: str, job_id: str):
+        try:
+            button.click()
+        except StaleElementReferenceException:
+            # The panel was redrawn after the button was found.
+            button, notice = self._wait_for_easy_apply(job_title, job_id)
+            if button is None:
+                raise NoSuchElementException(f"Vaga encerrada: {notice}")
+            button.click()
+
+    def _close_application_form(self, results_url: str, timeout: float = 8):
+        """Close and discard the form; left open, it hides the list and blocks the next vacancies."""
+        self.status_queue.put("Fechando modal de candidatura...")
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                dialogs = [item for item in self.driver.find_elements(*self.APPLICATION_DIALOGS) if item.is_displayed()]
+                cards = self.driver.find_elements(*self.JOB_LIST_ITEM)
+                if not dialogs and any(card.is_displayed() for card in cards[:3]):
+                    return
+                buttons = [button for dialog in dialogs for button in dialog.find_elements(By.TAG_NAME, "button")
+                           if button.is_displayed()]
+                discard = next((button for button in buttons
+                                if button.get_attribute("data-control-name") == "discard_application_confirm_btn"
+                                or button.text.strip().lower() in {"descartar", "discard"}), None)
+                # Newest dialog first: it covers the others.
+                close = next((button for button in reversed(buttons)
+                              if button.get_attribute("aria-label") in {"Fechar", "Dismiss", "Close"}), None)
+                if discard or close:
+                    self.driver.execute_script("arguments[0].click();", discard or close)
+                    if discard:
+                        self.status_queue.put("Candidatura incompleta descartada.")
+            except WebDriverException:
+                pass  # The page is being redrawn; look again.
+            time.sleep(0.5)
+        self.status_queue.put("O formulário não fechou; reabrindo a lista de vagas...")
+        try:
+            self.driver.get(results_url)
+            self.wait.until(EC.visibility_of_element_located(self.JOB_LIST_ITEM))
+        except WebDriverException as error:
+            self.status_queue.put(f"AVISO: a lista de vagas não voltou: {sanitize_text(error)}")
+
     def process_easy_apply_jobs(self, curriculum_path: str, defer_normal_jobs: bool = False) -> str:
         """Processa as simplificadas da página; as vagas por link podem ficar para a etapa seguinte."""
         job_count = self._get_job_count()
@@ -948,8 +989,9 @@ class JobSearchPage(BasePage):
                     if work_type_problem:
                         self._report_skip(report_id, work_type_problem)
                         continue
-                    apply_button.click()
+                    results_url = self.driver.current_url
                     modal_is_open = True
+                    self._click_easy_apply(apply_button, job_title, job_id)
                     self._check_control_signals()
                     
                     application_modal = ApplicationModal(
@@ -961,7 +1003,6 @@ class JobSearchPage(BasePage):
                     self._check_control_signals()
                     
                     if status == "SUCCESS":
-                        modal_is_open = False
                         self._save_applied_job(job_id)
                         self._report_outcome(report_id, "candidatura_enviada", "Candidatura simplificada enviada e confirmada pelo LinkedIn.")
                         self.report_store.add_event(report_id, "candidatura_enviada_com_sucesso")
@@ -990,23 +1031,7 @@ class JobSearchPage(BasePage):
                 
                 finally:
                     if modal_is_open and not self.stop_event.is_set():
-                        self.status_queue.put("Fechando modal de candidatura...")
-                        try:
-                            close_button = self.wait.until(EC.element_to_be_clickable(self.CLOSE_MODAL_BUTTON))
-                            close_button.click()
-                            try:
-                                discard_button = WebDriverWait(self.driver, 2, poll_frequency=0.2).until(
-                                    EC.element_to_be_clickable(self.DISCARD_BUTTON)
-                                )
-                                if discard_button.is_displayed():
-                                    discard_button.click()
-                                    self.status_queue.put("Confirmação de descarte clicada.")
-                            except TimeoutException:
-                                WebDriverWait(self.driver, 3, poll_frequency=0.2).until(
-                                    EC.invisibility_of_element_located((By.CSS_SELECTOR, "div[role='dialog']"))
-                                )
-                        except Exception:
-                            self.status_queue.put("Modal provavelmente fechou automaticamente.")
+                        self._close_application_form(results_url)
             
             except (NoSuchElementException, StaleElementReferenceException) as e:
                 self._report_outcome(report_id, "erro_ao_ler_cartao", "Cartao ausente ou atualizado durante a leitura.", str(e))

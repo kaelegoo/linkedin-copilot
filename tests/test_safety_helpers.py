@@ -182,8 +182,11 @@ class AnswerSafetyTests(unittest.TestCase):
             def __init__(self, field):
                 self.field = field
 
+            def is_displayed(self):
+                return True
+
             def find_elements(self, by, selector):
-                if selector == ".artdeco-inline-feedback--error":
+                if ".artdeco-inline-feedback--error" in selector:
                     return []
                 if "required" in selector:
                     return [self.field]
@@ -196,7 +199,7 @@ class AnswerSafetyTests(unittest.TestCase):
                 self.scope = scope
 
             def find_elements(self, by, selector):
-                return [self.scope] if selector == "div[role='dialog'], .jobs-easy-apply-modal" else []
+                return [self.scope] if "div[role='dialog']" in selector else []
 
         field = Field()
         self.modal.driver = Driver(Scope(field))
@@ -220,8 +223,11 @@ class AnswerSafetyTests(unittest.TestCase):
             def __init__(self, field):
                 self.field = field
 
+            def is_displayed(self):
+                return True
+
             def find_elements(self, by, selector):
-                if selector == ".artdeco-inline-feedback--error":
+                if ".artdeco-inline-feedback--error" in selector:
                     return []
                 if "required" in selector or selector == "input":
                     return [self.field]
@@ -232,7 +238,7 @@ class AnswerSafetyTests(unittest.TestCase):
                 self.scope = scope
 
             def find_elements(self, by, selector):
-                return [self.scope] if selector == "div[role='dialog'], .jobs-easy-apply-modal" else []
+                return [self.scope] if "div[role='dialog']" in selector else []
 
         self.modal.driver = Driver(Scope(Field()))
         self.assertEqual(self.modal._validate_current_form(), [])
